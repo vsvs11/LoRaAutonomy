@@ -49,7 +49,10 @@ Unlike monolithic firmware solutions, LoRaAutonomy focuses on:
 |   |   ├── lora_tdma/
 |   |   |   ├── lora_packet.h         #LoRa packet struct
 |   |   |   ├── tdma.c / .h           #LoRa TDMA protocol
-|   |   |   └── lota_tasks.c / .h     #LoRa Tasks manager 
+|   |   |   └── lota_tasks.c / .h     #LoRa Tasks manager
+|   |   ├── eco/
+|   |   ├── hard/
+|   |   └── core/
 │   ├── kernel.c                      #Subsystem task scheduler and memory manager
 │   ├── kernel.h                      #Kernel interface and lifecycle declarations
 │   ├── subsystems.h                  #Subsystem masks and definitions
