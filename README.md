@@ -1,128 +1,76 @@
-# 📡 LoRaAutonomy
+# LoRaAutonomy v0.9.1-beta
 
-> A lightweight, modular operating environment and autonomous mesh networking stack for ESP32 and STM32 microcontrollers running FreeRTOS.
+> A lightweight, modular operating environment and self-organizing dynamic TDMA mesh networking stack for ESP32 microcontrollers running FreeRTOS / ESP-IDF.
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-orange.svg)](https://opensource.org/licenses/Apache-2.0)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-ESP--IDF%20%7C%20FreeRTOS-green.svg)](https://github.com/espressif/esp-idf)
-[![Hardware](https://img.shields.io/badge/Hardware-ESP32%20%2F%20STM32%20%2F%20LoRa-blue.svg)]()
+[![Version](https://img.shields.io/badge/Release-v0.9.1--beta-orange.svg)]()
 
 ---
 
-## 🎯 Overview
+## What's New in v0.9.1-beta
 
-**LoRaAutonomy** is an open-source decentralized networking stack designed for resilient, off-grid telemetry and packet routing.
-
-Unlike monolithic firmware solutions, LoRaAutonomy focuses on:
-- **Modular Microkernel Core:** Strict task lifecycle management (`create_task`, `kill_task`).
-- **Subsystem Isolation:** Core subsystems run in decoupled FreeRTOS tasks to prevent network stack panics from crashing peripheral handlers.
-- **Low Overhead:** Pure C implementation targeting deterministic execution on resource-constrained embedded targets.
+- **Brownout & Cyclic Reboot Fix (`ECO` Power-Rail Arbiter):** Early MOSFET clamping (`IO33` OFF at boot), staggered task bring-up (`BOOT_STAGGER_MS = 350 ms`), bench-safe default SX127x TX power (`10 dBm`), and strict mutual exclusion between GNSS acquisition and LoRa RF transmission on the 3.3V LDO.
+- **Zero-Config Dynamic Mesh TDMA (`D-TDMA`):** Flash the identical firmware binary onto 2 to 12+ boards. Each board derives a unique `NodeID` from its ESP32 factory MAC, passively discovers existing clusters (`LISTEN -> SYNCED / MASTER`), dynamically claims free TDMA slots from a 16-bit `slot_bitmap`, automatically **merges** independently started clusters, resolves slot collisions, handles master failover elections, and relays multi-hop messages (`TTL` + deduplication cache).
+- **Diagnostics Engine (`diag.c`):** Captures reset reason (`POWERON`, `BROWNOUT`, `PANIC`, `WDT`), per-task stack high-water marks, live RF/Mesh/I2C/ECO counters, and a 24-entry timestamped system event ring buffer.
+- **Interactive Beta UART CLI (`cli.c`):** Connect over USB-UART (`115200` baud) to inspect dashboards (`status`, `tasks`, `mesh`, `peers`, `events`), scan I2C (`i2c scan`), send mesh messages (`send all hello`), tune TX power/SF live (`lora power 14`, `lora sf 9`), trigger safe GNSS sync (`gps sync`), and adjust log verbosity (`log 2`).
 
 ---
 
-## 🛠 Target Hardware
-
-* **Primary MCU:** ESP32 family, coming soon STM32 family
-* **RF Transceivers:** SX1276 / SX1278, coming soon sx1262
-* **Operating System:** FreeRTOS (SMP configuration on dual-core targets)
-
----
-
-## 📂 Project Structure
+## Project Structure
 
 ```text
-├── docs/                             # Protocol frames, task lifecycle, and architecture specifications
+├── docs/
+│   ├── MANUAL_v0.9.1-beta.md         # Full technical reference manual (Markdown)
+│   └── MANUAL_v0.9.1-beta.pdf        # Printable technical manual (PDF)
+├── include/
+│   └── config.h                      # Board pinout, power arbiter & D-TDMA parameters
 ├── src/
-|   ├── drivers/
-|   |   ├── atmg336h.c                #ATMG336H gps driver
-|   |   ├── atmg336h.h                #ATMG336H gps interface
-|   |   ├── bq27441_g1.c              #BQ27441_G1 power management driver
-|   |   ├── bq27441_g1.h              #BQ27441_G1 power management interface
-|   |   ├── ili9341.c                 #ILI9341 display driver
-|   |   ├── ili9341.h                 #ILI9341 display interface
-|   |   ├── ds3231.c                  #RTC time driver
-|   |   ├── ds3231.h                  #RTC time interface
-|   |   ├── sx127x.c                  #LoRa driver
-|   |   ├── sx127x.h                  #LoRa interface
-|   |   ├── ds18b20.c                 #Termometer driver
-|   |   └── ds18b20.h                 #Termometer interface
-|   ├── subsystems/
-|   |   ├── lora_tdma/
-|   |   |   ├── lora_packet.h         #LoRa packet struct
-|   |   |   ├── tdma.c / .h           #LoRa TDMA protocol
-|   |   |   └── lota_tasks.c / .h     #LoRa Tasks manager
-|   |   ├── eco/
-|   |   ├── hard/
-|   |   └── core/
-|   |       ├── watchdog.c            #WDT interface
-|   |       └── watchdog.h            #WDT manager
-│   ├── kernel.c                      #Subsystem task scheduler and memory manager
-│   ├── kernel.h                      #Kernel interface and lifecycle declarations
-│   ├── subsystems.h                  #Subsystem masks and definitions
-│   └── main.c                        #Hardware init and core bootloader
-├── platformio.ini                    #PlatformIO build matrix
+│   ├── drivers/
+│   │   ├── atgm336h.c / .h           # ATGM336H GNSS & FPU-safe 1PPS driver
+│   │   ├── bq27441_g1.c / .h         # TI BQ27441-G1 fuel gauge HAL driver
+│   │   ├── ds18b20.c / .h            # DS18B20 1-Wire CRC-8 temperature driver
+│   │   ├── ds3231.c / .h             # DS3231 TCXO RTC driver
+│   │   ├── font5x7.h                 # 5x7 ASCII bitmap font
+│   │   ├── i2c_bus.c / .h            # Thread-safe shared I2C0 bus & scanner
+│   │   ├── ili9341.c / .h            # ILI9341 SPI bench display driver
+│   │   └── sx127x.c / .h             # Semtech SX127x LoRa driver (live TX/SF)
+│   ├── subsystems/
+│   │   ├── core/
+│   │   │   ├── cli.c / .h            # Interactive UART CLI terminal (beta)
+│   │   │   ├── diag.c / .h           # Diagnostics counters & event ring buffer
+│   │   │   └── watchdog.c / .h       # EventGroup supervisor & TPL5010 strobe
+│   │   ├── eco/
+│   │   │   └── eco.c / .h            # Battery policy & smart power-rail arbiter
+│   │   ├── hard/
+│   │   │   └── hard.c / .h           # Early rail clamp, RTC sync & sensor manager
+│   │   └── lora_tdma/
+│   │       ├── lora_packet.h         # 15-byte mesh header & telemetry structs
+│   │       ├── lora_tasks.c / .h     # Thread-safe binary TX priority queue
+│   │       ├── mesh.c / .h           # Dynamic auto-joining & auto-merging D-TDMA
+│   │       └── tdma.c / .h           # Slotted transceiver loop & DIO0 ISR
+│   ├── CMakeLists.txt
+│   ├── kernel.c / .h                 # Subsystem task registry & stack inspection
+│   ├── subsystems.h                  # Subsystem masks, ECO & rail state enums
+│   └── main.c                        # Staggered bootloader & subsystem launcher
+├── LICENSE                           # Apache License 2.0
+├── platformio.ini                    # PlatformIO build configuration
 └── README.md
 ```
 
 ---
 
-## 🚀 Roadmap & Current Status
+## Build, Flash & Connect to UART CLI
 
-**Current Stage: Early Core Development**
-
-- [x] Basic task dispatcher and subsystem registry
-- [X] SPI hardware abstraction layer for Semtech LoRa transceivers
-- [ ] Network frame specification (Addressing, Hop limits, CRC16)
-- [ ] Dynamic packet routing algorithm for multi-hop mesh
-- [ ] working with external storage devices (SD, NAND Flash, etc.)
-
----
-
-## 🔧 Building from Source
-
-### Prerequisites
-* [PlatformIO Core (CLI)](https://platformio.org/) or VS Code with the PlatformIO extension.
-* ESP-IDF toolchain.
-
-### Build & Flash
 ```bash
-# Clone the repository
-git clone https://github.com/vsvs11/LoRaAutonomy.git
-cd LoRaAutonomy
-
-# Build firmware
-pio run
-
-# Upload to connected target
-pio run --target upload
-
-# Open serial monitor
-pio device monitor
+pio run -t clean && pio run
+pio run -t upload && pio device monitor -b 115200
 ```
 
----
-
-## 🤝 Contributing
-
-Contributions, bug reports, and architectural RFCs are welcome!
-
-1. Fork the Project.
-2. Create your Feature Branch (`git checkout -b feature/AmazingFeature`).
-3. Commit your Changes (`git commit -m 'feat: Add support for SX1262'`).
-4. Push to the Branch (`git push origin feature/AmazingFeature`).
-5. Open a Pull Request.
-
-Please check [docs/](docs/) before submitting changes affecting the network packet structure.
+Once booted, type `help` or `status` in the serial monitor (tip: type `log 2` to mute info logs while typing commands).
 
 ---
 
-## 💖 Support the Project
+## License
 
-If you find this project interesting and want to support hardware prototyping (custom PCBs, LoRa transceivers, testing gear):
-
-* **DonationAlerts:** [donationalerts.com/r/vsvs11](https://www.donationalerts.com/r/vsvs11)
----
-
-## 💬 Community & Devlog
-
-* **Telegram Devlog:** [t.me/lora_autonomy](https://t.me/lora_autonomy) *(Development logs, hardware testing, and discussions)*
-* **License:** Distributed under the Apache-2-0 License.
+Copyright 2026 `vsvs11`. Distributed under the **Apache License 2.0**. See [LICENSE](LICENSE).
