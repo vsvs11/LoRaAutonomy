@@ -1,3 +1,19 @@
+/*
+ * Copyright 2026 vsvs11
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 #ifndef ATGM336H_H
 #define ATGM336H_H
 
@@ -9,9 +25,6 @@
 extern "C" {
 #endif
 
-/*
- * Navigation constellation modes
- */
 #define ATGM_MODE_GPS                   1
 #define ATGM_MODE_BDS                   2
 #define ATGM_MODE_GPS_BDS               3
@@ -20,24 +33,15 @@ extern "C" {
 #define ATGM_MODE_BDS_GLONASS           6
 #define ATGM_MODE_ALL                   7
 
-/*
- * Reset types
- */
 #define RESET_HOT                       0
 #define RESET_WARM                      1
 #define RESET_COLD                      2
 
-/*
- * Antenna status codes
- */
 #define ATGM_ANT_UNKNOWN                0
 #define ATGM_ANT_OK                     1
 #define ATGM_ANT_OPEN                   2
 #define ATGM_ANT_SHORT                  3
 
-/*
- * Decoded UTC date and time structure
- */
 typedef struct {
     uint16_t year;
     uint8_t  month;
@@ -48,75 +52,63 @@ typedef struct {
     uint16_t millisecond;
 } atgm_utc_t;
 
-/*
- * Hardware PPS timing and clock drift metrics
- */
 typedef struct {
-    int64_t  last_pps_us;       // esp_timer_get_time() at latest rising edge
-    int32_t  period_us;         // Measured interval between last two pulses
-    int32_t  jitter_us;         // Instantaneous deviation from 1,000,000 us
-    float    drift_ppm;         // Filtered local crystal frequency drift (PPM)
-    uint32_t pulse_count;       // Total captured PPS edges
-    bool     locked;            // True if pulse arrived within last 1.2s
+    int64_t  last_pps_us;       /* esp_timer_get_time() at latest rising edge */
+    int32_t  period_us;         /* Measured interval between last two pulses */
+    int32_t  jitter_us;         /* Instantaneous deviation from 1,000,000 us */
+    float    drift_ppm;         /* Filtered local crystal frequency drift (PPM) */
+    uint32_t pulse_count;       /* Total captured PPS edges */
+    bool     locked;            /* True if pulse arrived within last 1.2s */
 } atgm_pps_t;
 
-/*
- * Complete navigation and telemetry dataset
- */
 typedef struct {
-    bool       fix_valid;       // Valid position fix flag
-    uint8_t    fix_quality;     // 0: Invalid, 1: GNSS, 2: DGPS
-    uint8_t    fix_dimension;   // 1: None, 2: 2D, 3: 3D
+    bool       fix_valid;
+    uint8_t    fix_quality;     /* 0: Invalid, 1: GNSS, 2: DGPS */
+    uint8_t    fix_dimension;   /* 1: None, 2: 2D, 3: 3D */
 
-    double     latitude;        // Decimal degrees (+N / -S)
-    double     longitude;       // Decimal degrees (+E / -W)
-    float      altitude;        // MSL altitude in meters
-    float      geoid_sep;       // Geoid separation in meters
+    double     latitude;
+    double     longitude;
+    float      altitude;
+    float      geoid_sep;
 
-    int32_t    lat_scaled;      // Latitude * 1e6 (for LoRa payload)
-    int32_t    lon_scaled;      // Longitude * 1e6 (for LoRa payload)
-    int32_t    alt_cm;          // Altitude in centimeters
+    int32_t    lat_scaled;      /* Latitude * 1e6 */
+    int32_t    lon_scaled;      /* Longitude * 1e6 */
+    int32_t    alt_cm;
 
-    float      speed_knots;     // Ground speed in knots
-    float      speed_mps;       // Ground speed in m/s
-    float      course_deg;      // True track angle in degrees
+    float      speed_knots;
+    float      speed_mps;
+    float      course_deg;
 
-    float      pdop;            // Position DOP
-    float      hdop;            // Horizontal DOP
-    float      vdop;            // Vertical DOP
-    uint16_t   hdop_q8_8;       // HDOP in fixed-point Q8.8 format
+    float      pdop;
+    float      hdop;
+    float      vdop;
+    uint16_t   hdop_q8_8;
 
-    uint8_t    sats_used;       // Satellites used in solution
-    uint8_t    sats_view_gps;   // Visible GPS/SBAS satellites
-    uint8_t    sats_view_bds;   // Visible BeiDou satellites
-    uint8_t    sats_view_glo;   // Visible GLONASS satellites
-    uint8_t    max_snr;         // Peak carrier-to-noise ratio (dB-Hz)
-    uint8_t    antenna_status;  // ATGM_ANT_* status code
+    uint8_t    sats_used;
+    uint8_t    sats_view_gps;
+    uint8_t    sats_view_bds;
+    uint8_t    sats_view_glo;
+    uint8_t    max_snr;
+    uint8_t    antenna_status;
 
-    atgm_utc_t utc;             // Broken-down UTC timestamp
-    uint32_t   raw_time;        // Packed HHMMSS
-    uint32_t   raw_date;        // Packed DDMMYY
-    uint64_t   unix_epoch;      // Seconds since 1970-01-01 00:00:00 UTC
-    int64_t    last_update_us;  // Local esp_timer timestamp of last valid packet
+    atgm_utc_t utc;
+    uint32_t   raw_time;
+    uint32_t   raw_date;
+    uint64_t   unix_epoch;
+    int64_t    last_update_us;
 
-    uint32_t   rx_sentences;    // Total valid NMEA sentences parsed
-    uint32_t   crc_errors;      // Total rejected sentences due to XOR mismatch
+    uint32_t   rx_sentences;
+    uint32_t   crc_errors;
 } atgm_data_t;
 
-/*
- * Driver configuration structure
- */
 typedef struct {
     int baud_rate;
-    int nav_mode;               // 1: GPS, 2: BDS, 3: GPS+BDS, 4: GLONASS, 5: GPS+GLONASS, 7: ALL
-    int update_rate_hz;         // 1, 2, 5, 10 Hz
-    int pps_gpio;               // PPS input GPIO (-1 to disable, 0 to use config.h default)
-    int pps_led_gpio;           // Optional external PPS indicator LED GPIO (-1 to disable)
+    int nav_mode;
+    int update_rate_hz;
+    int pps_gpio;               /* -1 to disable, 0 to use config.h default */
+    int pps_led_gpio;           /* -1 to disable */
 } atgm_config_t;
 
-/*
- * Core driver API
- */
 int  atgm_init(atgm_config_t *config);
 void atgm_send_cmd(const char *cmd);
 int  atgm_receive_packet(uint8_t *buf, int size);
@@ -132,9 +124,6 @@ void atgm_sleep(void);
 void atgm_wakeup(void);
 void atgm_close(void);
 
-/*
- * Navigation data and TDMA synchronization API
- */
 bool atgm_get_data(atgm_data_t *out_data);
 bool atgm_get_pps(atgm_pps_t *out_pps);
 bool atgm_wait_pps(uint32_t timeout_ms, int64_t *out_edge_us);
@@ -144,4 +133,4 @@ bool atgm_get_synced_unix_us(uint64_t *out_unix_us);
 }
 #endif
 
-#endif // ATGM336H_H
+#endif /* ATGM336H_H */

@@ -1,33 +1,53 @@
+/*
+ * Copyright 2026 vsvs11
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include "subsystems/lora_tdma/tdma.h"
+#include "subsystems/lora_tdma/mesh.h"
+#include "subsystems/lora_tdma/lora_packet.h"
+#include "subsystems/core/watchdog.h"
+#include "subsystems/core/diag.h"
+#include "drivers/sx127x.h"
+#include "config.h"
+
 #include "esp_timer.h"
-#include <stdint.h>
-#include <string.h>
-#include <stdio.h>
-#include <stdbool.h>
+#include "esp_log.h"
+#include "esp_attr.h"
+#include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/queue.h"
-#include "esp_log.h"
-#include "driver/gpio.h"
-#include "esp_attr.h"
-#include "drivers/sx127x.h"
-#include "subsystems/lora_tdma/tdma.h"
-#include "subsystems/lora_tdma/lora_packet.h"
 
-#define DIO_NUM          2             // Пин DIO0 от SX127x (согласно config.h / распиновке)
-#define TIME_SLOT_US     500000ULL     // Длительность одного слота: 500 мс (0.5 сек)
-#define NUM_NODES        3             // Всего нод в тестовой сети
-#define MY_NODE_ID       1             // ID этой ноды (поменяй на 0 для второй платы)
+#include <stdint.h>
+#include <string.h>
+#include <stdbool.h>
 
 #define EVT_SLOT_TICK    (1UL << 0)
 #define EVT_DIO0_IRQ     (1UL << 1)
+#define EVT_RF_CTRL      (1UL << 2)
 
-static const char *TAG = "TDMA_LOG";
-static TaskHandle_t s_tdma_task_hdl = NULL;
-static esp_timer_handle_t s_slot_timer = NULL;
-static volatile uint32_t s_current_slot = 0;
+static const char *TAG = "subsys_tdma";
 
-// Аппаратное прерывание от DIO0 (выполняется в IRAM за пару микросекунд)
-static void IRAM_ATTR gpio_isr_handler(void *arg){
+static TaskHandle_t       s_tdma_task_hdl = NULL;
+static esp_timer_handle_t s_slot_timer    = NULL;
+static volatile uint32_t  s_current_slot  = 0;
+static volatile bool      s_rf_suspend_req= false;
+static volatile bool      s_rf_suspended  = false;
+static volatile int       s_req_tx_power  = -1;
+static volatile int       s_req_sf        = -1;
+
+static void IRAM_ATTR gpio_isr_handler(void *arg) {
     (void)arg;
     BaseType_t woken = pdFALSE;
     if (s_tdma_task_hdl != NULL) {
@@ -38,7 +58,6 @@ static void IRAM_ATTR gpio_isr_handler(void *arg){
     }
 }
 
-// Колбэк аппаратного таймера слотов
 static void slot_timer_callback(void *arg) {
     (void)arg;
     if (s_tdma_task_hdl != NULL) {
@@ -46,137 +65,181 @@ static void slot_timer_callback(void *arg) {
     }
 }
 
-void tdma(void *pvParameters){
-    (void)pvParameters;
+void tdma_set_rf_suspend(bool suspend) {
+    s_rf_suspend_req = suspend;
+    if (s_tdma_task_hdl != NULL) {
+        xTaskNotify(s_tdma_task_hdl, EVT_RF_CTRL, eSetBits);
+    }
+}
 
-    // 1. Инициализация пина DIO0 на прерывание по переднему фронту (0 -> 1)
-    gpio_config_t g_conf = {
-        .intr_type = GPIO_INTR_POSEDGE,
-        .pin_bit_mask = (1ULL << DIO_NUM),
-        .mode = GPIO_MODE_INPUT,
-        .pull_down_en = GPIO_PULLDOWN_ENABLE,
-        .pull_up_en = GPIO_PULLUP_DISABLE
-    };
-    gpio_config(&g_conf);
-    gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
-    gpio_isr_handler_add(DIO_NUM, gpio_isr_handler, NULL);
+bool tdma_is_rf_suspended(void) {
+    return s_rf_suspended || s_rf_suspend_req;
+}
 
-    // 2. Инициализация радиомодуля LoRa
-    lora_config_t conf = {
-        .bw_idx = 7,             // 125 кГц[cite: 2]
-        .cr_idx = 5,             // 4/5[cite: 2]
-        .crc_on = true,          // CRC включен[cite: 2]
-        .freq = 433,             // 433 МГц[cite: 2]
-        .sf = 7                  // SF7[cite: 2]
-    };
-    lora_init(&conf);
+int tdma_set_tx_power(int dbm) {
+    if (dbm < 2 || dbm > 17 || !lora_is_initialized()) return -1;
+    s_req_tx_power = dbm;
+    if (s_tdma_task_hdl != NULL) {
+        xTaskNotify(s_tdma_task_hdl, EVT_RF_CTRL, eSetBits);
+    }
+    return 0;
+}
 
-    int ver = lora_reg_read(0x42);
-    if (ver != 0x12){
-        for (;;){
-            ESP_LOGI(TAG, "Error read register VER=0x%02x", ver);
-            vTaskDelay(pdMS_TO_TICKS(1000));
-        }
+int tdma_set_sf(int sf) {
+    if (sf < 7 || sf > 12 || !lora_is_initialized()) return -1;
+    s_req_sf = sf;
+    if (s_tdma_task_hdl != NULL) {
+        xTaskNotify(s_tdma_task_hdl, EVT_RF_CTRL, eSetBits);
+    }
+    return 0;
+}
+
+static void apply_rf_ctrl_in_task(void) {
+    if (s_req_tx_power >= 2) {
+        int pwr = s_req_tx_power;
+        s_req_tx_power = -1;
+        lora_set_tx_power(pwr);
+        diag_event_push("tdma", "TX power -> %d dBm", pwr);
+    }
+    if (s_req_sf >= 7) {
+        int sf = s_req_sf;
+        s_req_sf = -1;
+        lora_set_sf(sf);
+        if (!s_rf_suspended) lora_start_rx_continuous();
+        diag_event_push("tdma", "SF -> SF%d", sf);
     }
 
-    // Сохраняем хэндл задачи для прерываний
+    if (s_rf_suspend_req && !s_rf_suspended) {
+        if (s_slot_timer) esp_timer_stop(s_slot_timer);
+        lora_sleep();
+        s_rf_suspended = true;
+        mesh_set_suspended(true);
+        ESP_LOGI(TAG, "RF suspended (SX127x in SLEEP)");
+    } else if (!s_rf_suspend_req && s_rf_suspended) {
+        lora_idle();
+        lora_start_rx_continuous();
+        s_rf_suspended = false;
+        mesh_set_suspended(false);
+        if (s_slot_timer) esp_timer_start_periodic(s_slot_timer, TDMA_SLOT_US);
+        ESP_LOGI(TAG, "RF resumed (D-TDMA re-entering LISTEN)");
+    }
+}
+
+void tdma(void *pvParameters) {
+    (void)pvParameters;
+
+    watchdog_register(WDT_BIT_TDMA);
+    mesh_init();
     s_tdma_task_hdl = xTaskGetCurrentTaskHandle();
 
-    // 3. Запускаем периодический таймер слотов
+    gpio_config_t g_conf = {
+        .intr_type    = GPIO_INTR_POSEDGE,
+        .pin_bit_mask = (1ULL << SX_DIO0_NUM),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+        .pull_up_en   = GPIO_PULLUP_DISABLE
+    };
+    gpio_config(&g_conf);
+
+    esp_err_t isr_err = gpio_install_isr_service(0);
+    if (isr_err == ESP_OK || isr_err == ESP_ERR_INVALID_STATE) {
+        gpio_isr_handler_remove(SX_DIO0_NUM);
+        gpio_isr_handler_add(SX_DIO0_NUM, gpio_isr_handler, NULL);
+    }
+
+    lora_config_t conf = {
+        .freq         = SX_DEFAULT_FREQ_MHZ,
+        .bw_idx       = SX_DEFAULT_BW_IDX,
+        .cr_idx       = SX_DEFAULT_CR_IDX,
+        .sf           = SX_DEFAULT_SF,
+        .tx_power_dbm = SX_TX_POWER_DBM,
+        .crc_on       = true
+    };
+
+#if defined(SX_PWR_MOSFET_NUM) && (SX_PWR_MOSFET_NUM >= 0)
+    gpio_set_level(SX_PWR_MOSFET_NUM, SX_PWR_ACTIVE_LEVEL);
+    vTaskDelay(pdMS_TO_TICKS(250));
+#endif
+    while (lora_init(&conf) != 1) {
+        ESP_LOGE(TAG, "SX127x initialization failed; retrying in 2s");
+        watchdog_report(WDT_BIT_TDMA);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+
     const esp_timer_create_args_t timer_args = {
         .callback = &slot_timer_callback,
-        .name = "tdma_timer"
+        .name     = "tdma_slot"
     };
     esp_timer_create(&timer_args, &s_slot_timer);
-    esp_timer_start_periodic(s_slot_timer, TIME_SLOT_US);
+    esp_timer_start_periodic(s_slot_timer, TDMA_SLOT_US);
 
-    // 4. Подготавливаем тестовый пакет с твоей структурой packet_handle_t[cite: 2]
-    uint8_t data[] = {0xDE, 0xAD, 0xBE, 0xEF};
-    uint8_t tx_buffer[sizeof(packet_handle_t) + sizeof(data)];
-    packet_handle_t *paket = (packet_handle_t *)tx_buffer;
-    paket->id_recipient = 0xFF; // Всем
-    paket->id_sender    = MY_NODE_ID;
-    paket->type_paket   = 0x01;
-    paket->flags        = 0xFFFF;
-    paket->num_packet   = 0;
-    paket->crc          = 0x00; 
-    paket->payload_len  = sizeof(data);
-    memcpy(paket->payload, data, sizeof(data));
-    size_t total_tx_size = sizeof(packet_handle_t) + paket->payload_len;
-
-    uint8_t rx_message[256];
+    uint8_t  tx_buf[LORA_MAX_FRAME_LEN];
+    uint8_t  rx_buf[256];
     uint32_t notifications = 0;
 
-    // Переводим рацию в непрерывный приём при старте
     lora_start_rx_continuous();
-    ESP_LOGI(TAG, "TDMA запущен. Node ID = %d, Мой слот TX = %d", MY_NODE_ID, MY_NODE_ID % NUM_NODES);
+    ESP_LOGI(TAG, "SX127x online (%d MHz, SF%d, %d dBm)",
+             SX_DEFAULT_FREQ_MHZ, SX_DEFAULT_SF, SX_TX_POWER_DBM);
 
-    for (;;){
-        // Ждем событие от таймера слота или прерывания DIO0
-        xTaskNotifyWait(0x00, 0xFFFFFFFFUL, &notifications, portMAX_DELAY);
+    for (;;) {
+        BaseType_t got = xTaskNotifyWait(0x00, 0xFFFFFFFFUL, &notifications, pdMS_TO_TICKS(1000));
+        watchdog_report(WDT_BIT_TDMA);
+        if (got != pdTRUE) continue;
 
-        // --- Обработка прерывания от чипа LoRa (DIO0) ---
+        if (notifications & EVT_RF_CTRL) {
+            apply_rf_ctrl_in_task();
+        }
+        if (s_rf_suspended) {
+            continue;
+        }
+
         if (notifications & EVT_DIO0_IRQ) {
             int guard = 5;
-            while (gpio_get_level(DIO_NUM) == 1 && (guard-- > 0)) {
-                uint8_t irq = lora_reg_read(0x12);
+            while (guard-- > 0) {
+                uint8_t irq = (uint8_t)lora_reg_read(0x12);
                 if (irq == 0) break;
 
-                ESP_LOGI(TAG, "[DIO0] Сработал IRQ(0x12)=0x%02x", irq);
-
-                // 1. Если завершилась наша передача (TxDone = 0x08)
                 if (irq & IRQ_TX_DONE_MASK) {
-                    lora_reg_write(0x12, IRQ_TX_DONE_MASK); // Сбрасываем только флаг TX
-                    ESP_LOGI(TAG, "[DIO0] Пакет успешно улетел в эфир! Возврат в RX.");
+                    lora_reg_write(0x12, IRQ_TX_DONE_MASK);
+                    diag_inc_counter(DIAG_CNT_SX_TX_OK);
                     lora_start_rx_continuous();
                 }
 
-                // 2. Если принят пакет из эфира (RxDone = 0x40)
                 if (irq & IRQ_RX_DONE_MASK) {
-                    // НЕ сбрасываем 0x12 здесь — его сама проверит и сбросит lora_receive_packet()!
-                    int len = lora_receive_packet(rx_message, sizeof(rx_message));
+                    int len = lora_receive_packet(rx_buf, sizeof(rx_buf));
                     if (len > 0) {
-                        packet_handle_t *incoming = (packet_handle_t *)rx_message;
-                        ESP_LOGI(TAG, ">>> [DIO0] ПРИНЯТ ПАКЕТ от Node 0x%02x | №%u | длина %d байт | RSSI=%d dBm",
-                                 incoming->id_sender, incoming->num_packet, len, lora_packet_rssi());
-
-                        // Автосинхронизация слотов по эфиру: подстраиваемся под Node 0
-                        if (MY_NODE_ID != 0 && incoming->id_sender == 0) {
-                            s_current_slot = 1; // Следующий слот после Node 0 — это слот 1
+                        uint32_t resync_slot = 0;
+                        int rssi = lora_packet_rssi();
+                        float snr = lora_packet_snr();
+                        if (mesh_on_rx_frame(rx_buf, len, rssi, snr, &resync_slot)) {
+                            s_current_slot = resync_slot;
                             esp_timer_stop(s_slot_timer);
-                            esp_timer_start_periodic(s_slot_timer, TIME_SLOT_US);
+                            esp_timer_start_periodic(s_slot_timer, TDMA_SLOT_US);
                         }
                     } else if (len == -1) {
-                        ESP_LOGW(TAG, "[DIO0] Ошибка CRC, пакет отброшен.");
+                        diag_inc_counter(DIAG_CNT_SX_CRC_HW);
+                        ESP_LOGW(TAG, "SX127x hardware CRC error");
                     }
                 }
 
-                // На случай любых других побочных флагов (например, ValidHeader 0x10)
-                uint8_t rem = lora_reg_read(0x12);
-                if (rem != 0) {
-                    lora_reg_write(0x12, rem);
-                }
+                uint8_t rem = (uint8_t)lora_reg_read(0x12);
+                if (rem != 0) lora_reg_write(0x12, rem);
+                if (gpio_get_level(SX_DIO0_NUM) == 0) break;
             }
         }
 
-        // --- Обработка смены тайм-слота ---
         if (notifications & EVT_SLOT_TICK) {
-            // Рассчитываем номер текущего слота на основе глобального счётчика
-            uint32_t active_nod = s_current_slot % NUM_NODES;
-
-            if (active_nod == MY_NODE_ID) {
-                // Наступил наш слот — отправляем пакет асинхронно
-                ESP_LOGI(TAG, "--- Слот %lu (Мой TX) ---", (unsigned long)s_current_slot);
-                paket->num_packet++;
-                lora_send_packet_async(tx_buffer, total_tx_size);
+            int tx_len = 0;
+            if (mesh_on_slot_tick(s_current_slot, tx_buf, sizeof(tx_buf), &tx_len) && tx_len > 0) {
+                if (lora_send_packet_async(tx_buf, tx_len) < 0) {
+                    diag_inc_counter(DIAG_CNT_SX_TX_ERR);
+                }
             } else {
-                // Чужой слот — убеждаемся, что мы в режиме приёма
-                uint8_t opmode = lora_reg_read(0x01);
-                if (opmode != 0x85) { // 0x85 = LoRa + RX_CONTINUOUS
+                uint8_t opmode = (uint8_t)lora_reg_read(0x01);
+                if (opmode != (0x80 | MODE_RX_CONTINUOUS)) {
                     lora_start_rx_continuous();
                 }
             }
-
             s_current_slot++;
         }
     }
