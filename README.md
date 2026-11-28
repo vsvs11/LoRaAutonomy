@@ -53,6 +53,8 @@ Unlike monolithic firmware solutions, LoRaAutonomy focuses on:
 |   |   ├── eco/
 |   |   ├── hard/
 |   |   └── core/
+|   |   |   ├── watchdog.c            #WDT interface
+|   |   |   └── watchdog.h            #WDT manager
 │   ├── kernel.c                      #Subsystem task scheduler and memory manager
 │   ├── kernel.h                      #Kernel interface and lifecycle declarations
 │   ├── subsystems.h                  #Subsystem masks and definitions
