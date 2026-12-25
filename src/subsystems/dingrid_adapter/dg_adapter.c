@@ -5,6 +5,7 @@
 #include "subsystems/eco/eco.h"
 #include "subsystems/lora_tdma/mesh.h"
 #include "subsystems/lora_tdma/lora_tasks.h"
+#include "config.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
