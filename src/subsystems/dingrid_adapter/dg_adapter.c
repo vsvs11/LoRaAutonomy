@@ -5,6 +5,8 @@
 #include "subsystems/eco/eco.h"
 #include "subsystems/lora_tdma/mesh.h"
 #include "subsystems/lora_tdma/lora_tasks.h"
+#include "subsystems/lora_tdma/tdma.h"
+#include "drivers/sx127x.h"
 #include "config.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -16,7 +18,18 @@
 static dg_ctx_t          s_dg_ctx;
 static bool              s_dg_inited  = false;
 static bool              s_dg_enabled = true;
+static uint8_t           s_dg_mode    = DG_DEFAULT_MODE;
 static SemaphoreHandle_t s_dg_mutex   = NULL;
+
+static const char *mode_str(uint8_t mode) {
+    switch (mode) {
+        case DG_MODE_OFF:         return "OFF";
+        case DG_MODE_SHADOW:      return "SHADOW";
+        case DG_MODE_ADAPT_PWR:   return "ADAPT_PWR";
+        case DG_MODE_ACTIVE_FULL: return "ACTIVE_FULL";
+        default:                  return "UNKNOWN";
+    }
+}
 
 static dg_schedule_out_t s_last_sched;
 static uint32_t          s_rx_ok_sf   = 0;
@@ -120,7 +133,25 @@ void dg_adapter_on_superframe(uint32_t superframe_idx,
     s_rx_err_sf = 0;
 
     dg_compute_schedule(&s_dg_ctx, &in, &s_last_sched);
+    dg_schedule_out_t applied = s_last_sched;
+    uint8_t cur_mode = s_dg_mode;
     xSemaphoreGive(s_dg_mutex);
+
+    /* Apply active D-FTDMA schedule according to standardized operating mode */
+    if (cur_mode >= DG_MODE_ADAPT_PWR && lora_is_initialized()) {
+        if (lora_get_tx_power() != applied.tx_power_dbm) {
+            tdma_set_tx_power(applied.tx_power_dbm);
+        }
+        if (lora_get_sf() != applied.sf) {
+            tdma_set_sf(applied.sf);
+        }
+    }
+    if (cur_mode == DG_MODE_ACTIVE_FULL && lora_is_initialized()) {
+        if (lora_get_freq_hz() != applied.freq_hz) {
+            lora_set_freq_hz(applied.freq_hz);
+            lora_start_rx_continuous();
+        }
+    }
 }
 
 void dg_adapter_get_stats(dg_stats_t *out) {
@@ -141,8 +172,8 @@ void dg_adapter_print_status(void) {
     printf("\r\n--- DINGRID v%u.%u.%u (weights v%u, CRC32=0x%08lX) ---\r\n",
            DG_API_VERSION_MAJOR, DG_API_VERSION_MINOR, DG_API_VERSION_PATCH,
            DG_WEIGHTS_VERSION, (unsigned long)DG_WEIGHTS_CRC32);
-    printf("Enabled : %s | CH=%u (%lu Hz) | Slot=%u | SF=%u | Pwr=%d dBm | Guard=%lu us\r\n",
-           s_dg_enabled ? "YES" : "NO",
+    printf("Mode    : %s | Enabled=%s | CH=%u (%lu Hz) | Slot=%u | SF=%u | Pwr=%d dBm | Guard=%lu us\r\n",
+           mode_str(s_dg_mode), s_dg_enabled ? "YES" : "NO",
            st.active_ch, (unsigned long)s_last_sched.freq_hz,
            st.active_slot, s_last_sched.sf, s_last_sched.tx_power_dbm,
            (unsigned long)st.last_guard_us);
@@ -281,10 +312,22 @@ void dg_adapter_handle_cli(char *args) {
         printf("DinGrid weights reset to Pi 5 baseline.\r\n");
     } else if (strcmp(args, "on") == 0) {
         dg_adapter_set_enabled(true);
-        printf("DinGrid adapter ENABLED.\r\n");
+        printf("DinGrid adapter ENABLED (mode=%s).\r\n", mode_str(s_dg_mode));
     } else if (strcmp(args, "off") == 0) {
         dg_adapter_set_enabled(false);
-        printf("DinGrid adapter DISABLED.\r\n");
+        s_dg_mode = DG_MODE_OFF;
+        printf("DinGrid adapter DISABLED (mode=OFF).\r\n");
+    } else if (strncmp(args, "mode ", 5) == 0) {
+        const char *m = args + 5;
+        if (strcmp(m, "off") == 0)         { s_dg_mode = DG_MODE_OFF;         s_dg_enabled = false; }
+        else if (strcmp(m, "shadow") == 0) { s_dg_mode = DG_MODE_SHADOW;      s_dg_enabled = true; }
+        else if (strcmp(m, "pwr") == 0)    { s_dg_mode = DG_MODE_ADAPT_PWR;   s_dg_enabled = true; }
+        else if (strcmp(m, "full") == 0)   { s_dg_mode = DG_MODE_ACTIVE_FULL; s_dg_enabled = true; }
+        else {
+            printf("Usage: dg mode <off|shadow|pwr|full>\r\n");
+            return;
+        }
+        printf("DinGrid mode -> %s\r\n", mode_str(s_dg_mode));
     } else if (strncmp(args, "set w ", 6) == 0) {
         unsigned o = 0, f = 0;
         float val = 0.0f;
