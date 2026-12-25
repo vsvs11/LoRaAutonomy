@@ -14,6 +14,10 @@
 #include "dg_policy.h"
 #include "dg_scheduler.h"
 #include "dg_log.h"
+#include "dg_horizon.h"
+#include "dg_tsch.h"
+#include "dg_frame.h"
+#include "dg_arq.h"
 
 #ifdef __cplusplus
 extern "C" {

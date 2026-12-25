@@ -285,11 +285,6 @@ bool mesh_on_rx_frame(const uint8_t *raw, int len, int rssi, float snr, uint32_t
         return false;
     }
 
-    diag_inc_counter(DIAG_CNT_SX_RX_OK);
-    dg_adapter_on_rx(in->id_sender, rssi, snr, true);
-    bool need_resync = false;
-    uint32_t now_ms  = now_ms_u32();
-
     xSemaphoreTake(s_mesh_mutex, portMAX_DELAY);
 
     if (in->id_sender == s_node_id) {
@@ -297,6 +292,11 @@ bool mesh_on_rx_frame(const uint8_t *raw, int len, int rssi, float snr, uint32_t
         xSemaphoreGive(s_mesh_mutex);
         return false;
     }
+
+    diag_inc_counter(DIAG_CNT_SX_RX_OK);
+    dg_adapter_on_rx(in->id_sender, rssi, snr, true);
+    bool need_resync = false;
+    uint32_t now_ms  = now_ms_u32();
 
     bool is_dup = dedup_check_and_add(in->id_sender, in->num_packet);
     upsert_peer_locked(in, rssi, snr, now_ms);
@@ -392,8 +392,17 @@ bool mesh_on_rx_frame(const uint8_t *raw, int len, int rssi, float snr, uint32_t
                      pl.voltage_mv, pl.soc_percent, pl.temp_deci_c * 0.1f, rssi, snr);
         }
 
-        /* Forward frame if TTL > 1 and not exclusively addressed to us */
+        /* Forward frame if TTL > 1 and not exclusively addressed to us.
+         * Never let a rival master's telemetry relay starve our own MASTER beacon,
+         * and rate-limit telemetry relays to odd superframes so every node always
+         * transmits its own telemetry heartbeat at least every other superframe. */
+        bool suppress_rival_telem_relay = (in->type_paket == PKT_TYPE_TELEMETRY &&
+                                           s_state == MESH_STATE_MASTER &&
+                                           in->master_id != s_node_id);
+        bool skip_telem_relay_sf = (in->type_paket == PKT_TYPE_TELEMETRY &&
+                                    (((s_current_slot / TDMA_MAX_SLOTS) & 1U) == 0U));
         if (in->ttl > 1 && in->id_recipient != s_node_id &&
+            !suppress_rival_telem_relay && !skip_telem_relay_sf &&
             (in->type_paket == PKT_TYPE_MSG || in->type_paket == PKT_TYPE_TELEMETRY)) {
             uint8_t relay_buf[LORA_MAX_FRAME_LEN];
             memcpy(relay_buf, raw, expected);

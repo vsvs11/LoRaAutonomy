@@ -197,7 +197,7 @@ void dg_adapter_print_logs(int limit) {
     xSemaphoreGive(s_dg_mutex);
     uint8_t crc = dg_log_crc8(buf, (uint16_t)(n * sizeof(dg_bin_log_t)));
     printf("\r\n--- DINGRID BIN LOG (%u records, 20 B each, CRC8=0x%02X) ---\r\n", n, crc);
-    printf("TS_MS      CH SF PWR RSSI SNR  Q SOC CRC COL DRIFT  GUARD_MS\r\n");
+    printf("TS_MS      CH SF PWR NOISE SNR  Q SOC CRC COL DRIFT  GUARD_MS\r\n");
     for (uint16_t i = 0; i < n; i++) {
         printf("%-10lu %2u %2u %3d %4d %4.1f %u %3u %3u %3u %+5.1f  %.1f\r\n",
                (unsigned long)buf[i].ts_ms, buf[i].channel_idx, buf[i].sf,

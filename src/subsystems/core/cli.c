@@ -435,6 +435,170 @@ static void cli_execute_line(char *line) {
     } else if (strcmp(line, "i2c") == 0) {
         if (args && strcmp(args, "scan") == 0) cmd_i2c_scan();
         else printf("Usage: i2c scan\r\n");
+    } else if (strcmp(line, "bulk") == 0) {
+        if (!lora_is_initialized() || args == NULL) {
+            printf("Usage: bulk <tx|rx> <total_bytes> [pwr_dbm=10] [bw=500|250|125]\r\n");
+            return;
+        }
+        char mode[8] = {0};
+        unsigned total_bytes = 0;
+        int pwr = 10, bw = 500;
+        int parsed = sscanf(args, "%7s %u %d %d", mode, &total_bytes, &pwr, &bw);
+        if (parsed < 2 || total_bytes == 0 || (strcmp(mode, "tx") != 0 && strcmp(mode, "rx") != 0)) {
+            printf("Usage: bulk <tx|rx> <total_bytes> [pwr_dbm=10] [bw=500|250|125]\r\n");
+            return;
+        }
+        if (pwr < 2) pwr = 2;
+        if (pwr > 17) pwr = 17;
+        uint8_t mc1 = (bw == 500) ? 0x92U : ((bw == 250) ? 0x82U : 0x72U);
+
+        const int CHUNK_MAX = 200;
+        unsigned total_chunks = (total_bytes + CHUNK_MAX - 1U) / CHUNK_MAX;
+        uint8_t saved_mc1 = (uint8_t)lora_reg_read(0x1D);
+        uint8_t saved_mc2 = (uint8_t)lora_reg_read(0x1E);
+        uint8_t saved_pre = (uint8_t)lora_reg_read(0x21);
+        int saved_pwr = lora_get_tx_power();
+        esp_log_level_set("*", ESP_LOG_NONE);
+
+        tdma_set_rf_suspend(true);
+        vTaskDelay(pdMS_TO_TICKS(120));
+        lora_idle();
+        lora_reg_write(0x1D, mc1);
+        lora_reg_write(0x1E, 0x74);
+        lora_reg_write(0x21, 0x06);
+        lora_set_tx_power(pwr);
+
+        if (strcmp(mode, "tx") == 0) {
+            printf("BULK_TX_READY chunks=%u bytes=%u pwr=%d bw=%d\n", total_chunks, total_bytes, pwr, bw);
+            fflush(stdout);
+            int64_t t_start = esp_timer_get_time();
+            unsigned ok_cnt = 0, fail_cnt = 0, total_retries = 0;
+            uint8_t pkt[205];
+            uint8_t ack[16];
+            for (unsigned seq = 0; seq < total_chunks; seq++) {
+                unsigned rem = total_bytes - seq * CHUNK_MAX;
+                int clen = (rem > (unsigned)CHUNK_MAX) ? CHUNK_MAX : (int)rem;
+                int got = 0;
+                while (got < clen) {
+                    int r = uart_read_bytes(CLI_UART_PORT, pkt + 5 + got, clen - got, pdMS_TO_TICKS(10000));
+                    if (r <= 0) break;
+                    got += r;
+                }
+                if (got != clen) {
+                    printf("BULK_TX_ERR uart_timeout seq=%u got=%d/%d\n", seq, got, clen);
+                    fail_cnt++;
+                    break;
+                }
+                pkt[0] = 0xB5U;
+                pkt[1] = (uint8_t)(seq & 0xFFU);
+                pkt[2] = (uint8_t)((seq >> 8) & 0xFFU);
+                pkt[3] = (uint8_t)clen;
+                pkt[4] = (seq == total_chunks - 1U) ? 0x01U : 0x00U;
+
+                int64_t t0 = esp_timer_get_time();
+                int ack_ok = 0, tries = 0, ack_rssi = 0, ack_snr_q10 = 0;
+                for (tries = 0; tries < 8; tries++) {
+                    lora_send_packet(pkt, 5 + clen);
+                    lora_start_rx_continuous();
+                    int64_t wait_end = esp_timer_get_time() + 260000LL;
+                    while (esp_timer_get_time() < wait_end) {
+                        int rl = lora_receive_packet(ack, sizeof(ack));
+                        if (rl == 3 && ack[0] == 0xACU &&
+                            ack[1] == pkt[1] && ack[2] == pkt[2]) {
+                            ack_rssi = lora_packet_rssi();
+                            ack_snr_q10 = (int)(lora_packet_snr() * 10.0f);
+                            ack_ok = 1;
+                            break;
+                        }
+                        vTaskDelay(pdMS_TO_TICKS(1));
+                    }
+                    if (ack_ok) break;
+                    total_retries++;
+                }
+                int dt_ms = (int)((esp_timer_get_time() - t0) / 1000LL);
+                if (ack_ok) ok_cnt++;
+                else fail_cnt++;
+                printf("TX %u %d %d %d %d %d\n", seq, clen, tries, ack_rssi, ack_snr_q10, dt_ms);
+                fflush(stdout);
+                if (!ack_ok) break;
+            }
+            int tot_ms = (int)((esp_timer_get_time() - t_start) / 1000LL);
+            printf("BULK_TX_DONE ok=%u fail=%u retries=%u ms=%d\n", ok_cnt, fail_cnt, total_retries, tot_ms);
+            fflush(stdout);
+        } else {
+            printf("BULK_RX_READY chunks=%u bytes=%u pwr=%d bw=%d\n", total_chunks, total_bytes, pwr, bw);
+            fflush(stdout);
+            lora_start_rx_continuous();
+            uint8_t pkt[255];
+            uint8_t ack[3] = {0xACU, 0, 0};
+            unsigned expected_seq = 0, rx_bytes = 0, crc_err = 0, dup_cnt = 0;
+            int64_t last_rx = esp_timer_get_time();
+            int64_t t_start = last_rx;
+            static const char hex[] = "0123456789abcdef";
+            char hexbuf[404];
+            while (expected_seq < total_chunks) {
+                if ((esp_timer_get_time() - last_rx) > 25000000LL) break;
+                int rl = lora_receive_packet(pkt, sizeof(pkt));
+                if (rl < 0) {
+                    crc_err++;
+                    last_rx = esp_timer_get_time();
+                    continue;
+                }
+                if (rl == 0) {
+                    vTaskDelay(pdMS_TO_TICKS(1));
+                    continue;
+                }
+                if (rl < 5 || pkt[0] != 0xB5U) continue;
+                unsigned seq = (unsigned)pkt[1] | ((unsigned)pkt[2] << 8);
+                int clen = pkt[3];
+                if (rl != 5 + clen || clen <= 0 || clen > CHUNK_MAX) continue;
+                int rssi = lora_packet_rssi();
+                int snr_q10 = (int)(lora_packet_snr() * 10.0f);
+                last_rx = esp_timer_get_time();
+                ack[1] = pkt[1];
+                ack[2] = pkt[2];
+                lora_send_packet(ack, 3);
+                lora_start_rx_continuous();
+                if (seq == expected_seq) {
+                    uint8_t ucrc = 0;
+                    for (int i = 0; i < clen; i++) {
+                        uint8_t b = pkt[5 + i];
+                        ucrc ^= b;
+                        for (int k = 0; k < 8; k++) {
+                            ucrc = (ucrc & 0x80U) ? (uint8_t)((ucrc << 1) ^ 0x07U) : (uint8_t)(ucrc << 1);
+                        }
+                        hexbuf[i * 2]     = hex[(b >> 4) & 0x0F];
+                        hexbuf[i * 2 + 1] = hex[b & 0x0F];
+                    }
+                    hexbuf[clen * 2] = '\0';
+                    /* Reliable UART handoff with CRC-8 + K/R ACK from host */
+                    for (int u_try = 0; u_try < 20; u_try++) {
+                        uart_flush_input(CLI_UART_PORT);
+                        printf("B%04x:%02x:%02x:%d:%d:%s\n", seq, clen, ucrc, rssi, snr_q10, hexbuf);
+                        fflush(stdout);
+                        uint8_t uack = 0;
+                        int ur = uart_read_bytes(CLI_UART_PORT, &uack, 1, pdMS_TO_TICKS(250));
+                        if (ur == 1 && uack == 'K') break;
+                    }
+                    rx_bytes += (unsigned)clen;
+                    expected_seq++;
+                } else if (seq < expected_seq) {
+                    dup_cnt++;
+                }
+            }
+            int tot_ms = (int)((esp_timer_get_time() - t_start) / 1000LL);
+            printf("BULK_RX_DONE bytes=%u chunks=%u crc=%u dup=%u ms=%d\n",
+                   rx_bytes, expected_seq, crc_err, dup_cnt, tot_ms);
+            fflush(stdout);
+        }
+
+        lora_idle();
+        lora_reg_write(0x1D, saved_mc1);
+        lora_reg_write(0x1E, saved_mc2);
+        lora_reg_write(0x21, saved_pre);
+        lora_set_tx_power(saved_pwr);
+        tdma_set_rf_suspend(false);
+        esp_log_level_set("*", ESP_LOG_INFO);
     } else if (strcmp(line, "reboot") == 0) {
         printf("Rebooting node...\r\n");
         vTaskDelay(pdMS_TO_TICKS(100));
