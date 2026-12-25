@@ -46,6 +46,8 @@ static volatile bool      s_rf_suspend_req= false;
 static volatile bool      s_rf_suspended  = false;
 static volatile int       s_req_tx_power  = -1;
 static volatile int       s_req_sf        = -1;
+static bool               s_tx_in_flight  = false;
+static uint32_t           s_tx_debug_left = 5;
 
 static void IRAM_ATTR gpio_isr_handler(void *arg) {
     (void)arg;
@@ -157,6 +159,14 @@ void tdma(void *pvParameters) {
     };
 
 #if defined(SX_PWR_MOSFET_NUM) && (SX_PWR_MOSFET_NUM >= 0)
+    gpio_config_t sx_pwr_conf = {
+        .pin_bit_mask = (1ULL << SX_PWR_MOSFET_NUM),
+        .mode         = GPIO_MODE_OUTPUT,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE
+    };
+    gpio_config(&sx_pwr_conf);
     gpio_set_level(SX_PWR_MOSFET_NUM, SX_PWR_ACTIVE_LEVEL);
     vTaskDelay(pdMS_TO_TICKS(250));
 #endif
@@ -201,6 +211,7 @@ void tdma(void *pvParameters) {
 
                 if (irq & IRQ_TX_DONE_MASK) {
                     lora_reg_write(0x12, IRQ_TX_DONE_MASK);
+                    s_tx_in_flight = false;
                     diag_inc_counter(DIAG_CNT_SX_TX_OK);
                     lora_start_rx_continuous();
                 }
@@ -229,10 +240,38 @@ void tdma(void *pvParameters) {
         }
 
         if (notifications & EVT_SLOT_TICK) {
+            if (s_tx_in_flight) {
+                uint8_t irq = (uint8_t)lora_reg_read(0x12);
+                uint8_t op  = (uint8_t)lora_reg_read(0x01);
+                if (irq & IRQ_TX_DONE_MASK) {
+                    lora_reg_write(0x12, IRQ_TX_DONE_MASK);
+                    s_tx_in_flight = false;
+                    diag_inc_counter(DIAG_CNT_SX_TX_OK);
+                    lora_start_rx_continuous();
+                    ESP_LOGW(TAG, "TX_DONE recovered by poll fallback (DIO0=%d, op=0x%02X, irq=0x%02X)",
+                             gpio_get_level(SX_DIO0_NUM), op, irq);
+                } else {
+                    ESP_LOGW(TAG, "TX still in flight (DIO0=%d, op=0x%02X, irq=0x%02X)",
+                             gpio_get_level(SX_DIO0_NUM), op, irq);
+                    s_tx_in_flight = false;
+                    lora_start_rx_continuous();
+                }
+            }
+
             int tx_len = 0;
             if (mesh_on_slot_tick(s_current_slot, tx_buf, sizeof(tx_buf), &tx_len) && tx_len > 0) {
                 if (lora_send_packet_async(tx_buf, tx_len) < 0) {
                     diag_inc_counter(DIAG_CNT_SX_TX_ERR);
+                } else {
+                    s_tx_in_flight = true;
+                    if (s_tx_debug_left > 0) {
+                        s_tx_debug_left--;
+                        ESP_LOGI(TAG, "TX_ASYNC len=%d slot=%lu op=0x%02X pa=0x%02X dio0=%d",
+                                 tx_len, (unsigned long)(s_current_slot % TDMA_MAX_SLOTS),
+                                 (uint8_t)lora_reg_read(0x01),
+                                 (uint8_t)lora_reg_read(0x09),
+                                 gpio_get_level(SX_DIO0_NUM));
+                    }
                 }
             } else {
                 uint8_t opmode = (uint8_t)lora_reg_read(0x01);

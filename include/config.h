@@ -55,8 +55,8 @@
     #define SX_SCLK_NUM             18
     #define SX_RESET_NUM            14
     #define SX_CS_NUM               5
-    #define SX_DIO0_NUM             2
-    #define SX_PWR_MOSFET_NUM       16
+    #define SX_DIO0_NUM             12
+    #define SX_PWR_MOSFET_NUM       17
     #define SX_PWR_ACTIVE_LEVEL     0
     #define SD_PWR_MOSFET_NUM       25
     #define SX_FREQ                 4000000

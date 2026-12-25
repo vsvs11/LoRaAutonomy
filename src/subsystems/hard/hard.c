@@ -61,6 +61,9 @@ static uint64_t rtc_to_unix_approx(const ds3231_time_t *t) {
 
 /* Clamp high-current peripheral MOSFET gates OFF before bus initialization */
 void hard_early_clamp_rails(void) {
+    /* Temporary skip while isolating which rail clamp triggers BOD */
+    return;
+#if 0
     uint64_t mask = 0;
 #if defined(ATGM_PWR_MOSFET_NUM) && (ATGM_PWR_MOSFET_NUM >= 0)
     mask |= (1ULL << ATGM_PWR_MOSFET_NUM);
@@ -90,6 +93,7 @@ void hard_early_clamp_rails(void) {
         gpio_set_level(SD_PWR_MOSFET_NUM, 1);
 #endif
     }
+#endif
 }
 
 int hard_set_gps_power(bool enable) {
