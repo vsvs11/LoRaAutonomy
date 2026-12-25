@@ -162,6 +162,21 @@ int lora_get_sf(void) {
     return s_cur_sf;
 }
 
+void lora_set_freq_hz(uint32_t freq_hz) {
+    if (freq_hz < 410000000UL || freq_hz > 525000000UL) return;
+    __frequency_hz = freq_hz;
+    if (spi_dev == NULL) return;
+    uint32_t frf = (uint32_t)(((uint64_t)freq_hz << 19) / 32000000ULL);
+    lora_idle();
+    lora_reg_write(REG_FRF_MSB, (uint8_t)(frf >> 16));
+    lora_reg_write(REG_FRF_MID, (uint8_t)(frf >> 8));
+    lora_reg_write(REG_FRF_LSB, (uint8_t)(frf & 0xFF));
+}
+
+uint32_t lora_get_freq_hz(void) {
+    return __frequency_hz;
+}
+
 bool lora_is_initialized(void) {
     return s_lora_ready;
 }

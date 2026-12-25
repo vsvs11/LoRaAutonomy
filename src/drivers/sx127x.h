@@ -47,6 +47,8 @@ void  lora_set_tx_power(int dbm);
 int   lora_get_tx_power(void);
 void  lora_set_sf(int sf);
 int   lora_get_sf(void);
+void  lora_set_freq_hz(uint32_t freq_hz);
+uint32_t lora_get_freq_hz(void);
 bool  lora_is_initialized(void);
 int   lora_init(const lora_config_t *config);
 int   lora_send_packet(const uint8_t *buf, int size);
