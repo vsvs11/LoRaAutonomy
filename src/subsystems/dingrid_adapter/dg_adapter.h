@@ -13,5 +13,13 @@ void dg_adapter_set_enabled(bool enable);
 bool dg_adapter_is_enabled(void);
 void dg_adapter_reset_weights(void);
 void dg_adapter_on_rx(uint8_t peer_id, int rssi_dbm, float snr_db, bool crc_ok);
+void dg_adapter_on_superframe(uint32_t superframe_idx,
+                              uint8_t node_id,
+                              uint8_t cluster_size,
+                              uint16_t slot_bitmap,
+                              uint8_t current_slot,
+                              uint8_t crc_err_delta,
+                              uint8_t collision_delta);
 void dg_adapter_get_stats(dg_stats_t *out);
 void dg_adapter_print_status(void);
+void dg_adapter_print_logs(void);

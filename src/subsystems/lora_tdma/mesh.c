@@ -16,6 +16,7 @@
 
 #include "subsystems/lora_tdma/mesh.h"
 #include "subsystems/lora_tdma/lora_tasks.h"
+#include "subsystems/dingrid_adapter/dg_adapter.h"
 #include "subsystems/core/diag.h"
 #include "subsystems/eco/eco.h"
 #include "subsystems/hard/hard.h"
@@ -233,6 +234,7 @@ void mesh_init(void) {
     xSemaphoreGive(s_mesh_mutex);
 
     diag_event_push("mesh", "Init NodeID=%u (%d slots, LISTEN)", s_node_id, TDMA_MAX_SLOTS);
+    dg_adapter_init(s_node_id);
     ESP_LOGI(TAG, "D-TDMA initialized: NodeID=%u (0x%02X), MaxSlots=%d, listening...",
              s_node_id, s_node_id, TDMA_MAX_SLOTS);
 }
@@ -279,10 +281,12 @@ bool mesh_on_rx_frame(const uint8_t *raw, int len, int rssi, float snr, uint32_t
 
     if (mesh_calc_crc8(in) != in->crc) {
         diag_inc_counter(DIAG_CNT_SX_CRC_SW);
+        dg_adapter_on_rx(in->id_sender, rssi, snr, false);
         return false;
     }
 
     diag_inc_counter(DIAG_CNT_SX_RX_OK);
+    dg_adapter_on_rx(in->id_sender, rssi, snr, true);
     bool need_resync = false;
     uint32_t now_ms  = now_ms_u32();
 
@@ -472,6 +476,11 @@ bool mesh_on_slot_tick(uint32_t current_slot, uint8_t *out_tx_buf, size_t max_le
     uint32_t slot_in_sf = current_slot % TDMA_MAX_SLOTS;
     if (slot_in_sf == 0) {
         prune_expired_peers_locked(now_ms);
+        dg_adapter_on_superframe(current_slot / TDMA_MAX_SLOTS,
+                                 s_node_id,
+                                 (uint8_t)(count_active_peers_locked() + 1U),
+                                 rebuild_bitmap_locked(),
+                                 s_my_slot, 0U, 0U);
     }
 
     /* Check passive LISTEN timeout -> self-promote to Master (Slot 0) */

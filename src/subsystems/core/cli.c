@@ -400,6 +400,8 @@ static void cli_execute_line(char *line) {
     } else if (strcmp(line, "dingrid") == 0) {
         if (args == NULL || strcmp(args, "status") == 0) {
             dg_adapter_print_status();
+        } else if (strcmp(args, "logs") == 0) {
+            dg_adapter_print_logs();
         } else if (strcmp(args, "reset") == 0) {
             dg_adapter_reset_weights();
             printf("DinGrid weights reset to Pi 5 baseline.\r\n");
@@ -410,7 +412,7 @@ static void cli_execute_line(char *line) {
             dg_adapter_set_enabled(false);
             printf("DinGrid adapter DISABLED.\r\n");
         } else {
-            printf("Usage: dingrid [status|on|off|reset]\r\n");
+            printf("Usage: dingrid [status|logs|on|off|reset]\r\n");
         }
     } else if (strcmp(line, "i2c") == 0) {
         if (args && strcmp(args, "scan") == 0) cmd_i2c_scan();
