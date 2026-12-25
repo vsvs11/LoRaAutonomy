@@ -22,4 +22,9 @@ void dg_adapter_on_superframe(uint32_t superframe_idx,
                               uint8_t collision_delta);
 void dg_adapter_get_stats(dg_stats_t *out);
 void dg_adapter_print_status(void);
-void dg_adapter_print_logs(void);
+void dg_adapter_print_logs(int limit);
+void dg_adapter_print_hex(int limit);
+void dg_adapter_print_channels(void);
+void dg_adapter_print_kalman(void);
+void dg_adapter_print_weights(void);
+void dg_adapter_handle_cli(char *args);

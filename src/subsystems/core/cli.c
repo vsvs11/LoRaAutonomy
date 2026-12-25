@@ -397,22 +397,40 @@ static void cli_execute_line(char *line) {
         }
     } else if (strcmp(line, "events") == 0) {
         cmd_events();
-    } else if (strcmp(line, "dingrid") == 0) {
-        if (args == NULL || strcmp(args, "status") == 0) {
-            dg_adapter_print_status();
-        } else if (strcmp(args, "logs") == 0) {
-            dg_adapter_print_logs();
-        } else if (strcmp(args, "reset") == 0) {
-            dg_adapter_reset_weights();
-            printf("DinGrid weights reset to Pi 5 baseline.\r\n");
-        } else if (strcmp(args, "on") == 0) {
-            dg_adapter_set_enabled(true);
-            printf("DinGrid adapter ENABLED.\r\n");
-        } else if (strcmp(args, "off") == 0) {
-            dg_adapter_set_enabled(false);
-            printf("DinGrid adapter DISABLED.\r\n");
+    } else if (strcmp(line, "dingrid") == 0 || strcmp(line, "dg") == 0) {
+        dg_adapter_handle_cli(args);
+    } else if (strcmp(line, "reg") == 0) {
+        if (!lora_is_initialized()) {
+            printf("SX127x not initialized.\r\n");
+        } else if (args && strcmp(args, "dump") == 0) {
+            static const uint8_t regs[] = {
+                0x01, 0x06, 0x07, 0x08, 0x09, 0x0C, 0x10, 0x12,
+                0x13, 0x19, 0x1A, 0x1D, 0x1E, 0x22, 0x26, 0x39, 0x40, 0x42
+            };
+            printf("\r\n--- SX127x KEY REGS ---\r\n");
+            for (size_t i = 0; i < sizeof(regs); i++) {
+                printf("0x%02X=0x%02X%s", regs[i], (unsigned)lora_reg_read(regs[i]),
+                       ((i + 1) % 6 == 0) ? "\r\n" : "  ");
+            }
+            printf("\r\n");
+        } else if (args && strncmp(args, "r ", 2) == 0) {
+            unsigned r = 0;
+            if (sscanf(args + 2, "%x", &r) == 1 && r <= 0x7F) {
+                unsigned val = (unsigned)lora_reg_read((int)r);
+                printf("REG[0x%02X] = 0x%02X (%u)\r\n", r, val, val);
+            } else {
+                printf("Usage: reg r <hex_addr>\r\n");
+            }
+        } else if (args && strncmp(args, "w ", 2) == 0) {
+            unsigned r = 0, v = 0;
+            if (sscanf(args + 2, "%x %x", &r, &v) == 2 && r <= 0x7F && v <= 0xFF) {
+                lora_reg_write((int)r, (int)v);
+                printf("REG[0x%02X] <- 0x%02X (readback=0x%02X)\r\n", r, v, (unsigned)lora_reg_read((int)r));
+            } else {
+                printf("Usage: reg w <hex_addr> <hex_val>\r\n");
+            }
         } else {
-            printf("Usage: dingrid [status|logs|on|off|reset]\r\n");
+            printf("Usage: reg dump | reg r <hex> | reg w <hex> <hex>\r\n");
         }
     } else if (strcmp(line, "i2c") == 0) {
         if (args && strcmp(args, "scan") == 0) cmd_i2c_scan();

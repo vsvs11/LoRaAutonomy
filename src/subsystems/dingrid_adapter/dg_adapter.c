@@ -9,6 +9,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static dg_ctx_t          s_dg_ctx;
 static bool              s_dg_inited  = false;
@@ -60,7 +62,6 @@ void dg_adapter_on_rx(uint8_t peer_id, int rssi_dbm, float snr_db, bool crc_ok) 
     if (crc_ok) {
         s_rx_ok_sf++;
         if (peer_id != 0) {
-            /* Track relative arrival phase modulo 3600 ms superframe for Kalman drift */
             float phase_us = (float)(now_ms % 3600U) * 1000.0f;
             static float s_ref_phase_us = -1.0f;
             if (s_ref_phase_us < 0.0f) s_ref_phase_us = phase_us;
@@ -106,7 +107,6 @@ void dg_adapter_on_superframe(uint32_t superframe_idx,
     };
 
     xSemaphoreTake(s_dg_mutex, portMAX_DELAY);
-    /* Update online policy with previous superframe link outcome */
     if (s_dg_ctx.stats.schedules_computed > 0U) {
         uint32_t tot = s_rx_ok_sf + s_rx_err_sf;
         float pdr = (tot > 0U) ? ((float)s_rx_ok_sf / (float)tot) : 1.0f;
@@ -153,14 +153,15 @@ void dg_adapter_print_status(void) {
            st.ema_reward, st.max_abs_drift_ppm, st.log_count);
 }
 
-void dg_adapter_print_logs(void) {
+void dg_adapter_print_logs(int limit) {
     if (!s_dg_inited || s_dg_mutex == NULL) {
         printf("DinGrid not initialized.\r\n");
         return;
     }
-    dg_bin_log_t buf[16];
+    if (limit <= 0 || limit > (int)DG_LOG_RING_SIZE) limit = 16;
+    dg_bin_log_t buf[DG_LOG_RING_SIZE];
     xSemaphoreTake(s_dg_mutex, portMAX_DELAY);
-    uint16_t n = dg_export_logs(&s_dg_ctx, buf, 16);
+    uint16_t n = dg_export_logs(&s_dg_ctx, buf, (uint16_t)limit);
     xSemaphoreGive(s_dg_mutex);
     uint8_t crc = dg_log_crc8(buf, (uint16_t)(n * sizeof(dg_bin_log_t)));
     printf("\r\n--- DINGRID BIN LOG (%u records, 20 B each, CRC8=0x%02X) ---\r\n", n, crc);
@@ -172,5 +173,158 @@ void dg_adapter_print_logs(void) {
                buf[i].queue_depth, buf[i].soc_percent, buf[i].crc_err,
                buf[i].collisions, buf[i].drift_ppm_q10 * 0.1f,
                buf[i].guard_ms_q10 * 0.1f);
+    }
+}
+
+void dg_adapter_print_hex(int limit) {
+    if (!s_dg_inited || s_dg_mutex == NULL) {
+        printf("DinGrid not initialized.\r\n");
+        return;
+    }
+    if (limit <= 0 || limit > (int)DG_LOG_RING_SIZE) limit = 16;
+    dg_bin_log_t buf[DG_LOG_RING_SIZE];
+    xSemaphoreTake(s_dg_mutex, portMAX_DELAY);
+    uint16_t n = dg_export_logs(&s_dg_ctx, buf, (uint16_t)limit);
+    xSemaphoreGive(s_dg_mutex);
+    uint16_t bytes = (uint16_t)(n * sizeof(dg_bin_log_t));
+    uint8_t crc = dg_log_crc8(buf, bytes);
+    printf("DGHEX n=%u bytes=%u crc8=0x%02X\r\n", n, bytes, crc);
+    for (uint16_t i = 0; i < n; i++) {
+        const uint8_t *p = (const uint8_t *)&buf[i];
+        printf("%02u:", i);
+        for (size_t b = 0; b < sizeof(dg_bin_log_t); b++) {
+            printf(" %02X", p[b]);
+        }
+        printf("\r\n");
+    }
+}
+
+void dg_adapter_print_channels(void) {
+    if (!s_dg_inited || s_dg_mutex == NULL) return;
+    printf("\r\nCH FREQ_HZ    NOISE  SNR   ERR    PBUSY HEALTH RX_OK/ERR\r\n");
+    printf("--------------------------------------------------------\r\n");
+    xSemaphoreTake(s_dg_mutex, portMAX_DELAY);
+    for (uint8_t c = 0; c < DG_MAX_CHANNELS; c++) {
+        const dg_channel_est_t *ch = &s_dg_ctx.channels[c];
+        printf("%u%c %-10lu %6.1f %5.1f %6.3f %5.2f %6.3f %lu/%lu\r\n",
+               c, (c == s_dg_ctx.active_ch) ? '*' : ' ',
+               (unsigned long)ch->freq_hz, ch->ewma_noise_dbm, ch->ewma_snr_db,
+               ch->ewma_err_rate, ch->p_busy, ch->health_score,
+               (unsigned long)ch->rx_ok, (unsigned long)ch->rx_err);
+    }
+    xSemaphoreGive(s_dg_mutex);
+}
+
+void dg_adapter_print_kalman(void) {
+    if (!s_dg_inited || s_dg_mutex == NULL) return;
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+    int found = 0;
+    printf("\r\nPEER OFFSET_US   DRIFT_PPM P00      P11     SAMPLES AGE_MS\r\n");
+    printf("----------------------------------------------------------\r\n");
+    xSemaphoreTake(s_dg_mutex, portMAX_DELAY);
+    for (int i = 0; i < (int)DG_MAX_PEERS; i++) {
+        const dg_kalman_peer_t *p = &s_dg_ctx.peers[i];
+        if (!p->active) continue;
+        printf("%-4u %+10.1f  %+9.2f %-8.1f %-7.2f %-7u %lu\r\n",
+               p->node_id, p->x_offset_us, p->x_drift_ppm,
+               p->p00, p->p11, p->samples, (unsigned long)(now_ms - p->last_update_ms));
+        found++;
+    }
+    xSemaphoreGive(s_dg_mutex);
+    if (!found) printf("(no peers tracked yet)\r\n");
+}
+
+void dg_adapter_print_weights(void) {
+    if (!s_dg_inited || s_dg_mutex == NULL) return;
+    static const char *names[DG_NUM_OUTPUTS] = {"pwr", "sf ", "chw", "grd"};
+    xSemaphoreTake(s_dg_mutex, portMAX_DELAY);
+    printf("\r\n--- DINGRID POLICY WEIGHTS [4x6 + B] ---\r\n");
+    for (uint32_t o = 0; o < DG_NUM_OUTPUTS; o++) {
+        printf("o%lu(%s):", (unsigned long)o, names[o]);
+        for (uint32_t f = 0; f < DG_NUM_FEATURES; f++) {
+            printf(" %+6.3f", s_dg_ctx.policy.w[o][f]);
+        }
+        printf(" | b=%+6.3f | y=%+5.2f\r\n",
+               s_dg_ctx.policy.b[o], s_dg_ctx.policy.last_outputs[o]);
+    }
+    printf("last_f :");
+    for (uint32_t f = 0; f < DG_NUM_FEATURES; f++) {
+        printf(" %6.3f", s_dg_ctx.policy.last_features[f]);
+    }
+    printf("\r\n");
+    xSemaphoreGive(s_dg_mutex);
+}
+
+void dg_adapter_handle_cli(char *args) {
+    if (args == NULL || strcmp(args, "status") == 0) {
+        dg_adapter_print_status();
+    } else if (strncmp(args, "logs", 4) == 0) {
+        dg_adapter_print_logs((args[4] == ' ') ? atoi(args + 5) : 16);
+    } else if (strncmp(args, "hex", 3) == 0) {
+        dg_adapter_print_hex((args[3] == ' ') ? atoi(args + 4) : 16);
+    } else if (strcmp(args, "ch") == 0) {
+        dg_adapter_print_channels();
+    } else if (strcmp(args, "kf") == 0) {
+        dg_adapter_print_kalman();
+    } else if (strcmp(args, "weights") == 0 || strcmp(args, "w") == 0) {
+        dg_adapter_print_weights();
+    } else if (strcmp(args, "step") == 0) {
+        mesh_status_t ms;
+        mesh_get_status(&ms);
+        dg_adapter_on_superframe(ms.current_slot / TDMA_MAX_SLOTS,
+                                 ms.node_id, ms.cluster_size,
+                                 ms.slot_bitmap, ms.my_slot, 0U, 0U);
+        dg_adapter_print_status();
+    } else if (strcmp(args, "reset") == 0) {
+        dg_adapter_reset_weights();
+        printf("DinGrid weights reset to Pi 5 baseline.\r\n");
+    } else if (strcmp(args, "on") == 0) {
+        dg_adapter_set_enabled(true);
+        printf("DinGrid adapter ENABLED.\r\n");
+    } else if (strcmp(args, "off") == 0) {
+        dg_adapter_set_enabled(false);
+        printf("DinGrid adapter DISABLED.\r\n");
+    } else if (strncmp(args, "set w ", 6) == 0) {
+        unsigned o = 0, f = 0;
+        float val = 0.0f;
+        if (sscanf(args + 6, "%u %u %f", &o, &f, &val) == 3 &&
+            o < DG_NUM_OUTPUTS && f < DG_NUM_FEATURES) {
+            if (val < DG_W_MIN) val = DG_W_MIN;
+            if (val > DG_W_MAX) val = DG_W_MAX;
+            xSemaphoreTake(s_dg_mutex, portMAX_DELAY);
+            s_dg_ctx.policy.w[o][f] = val;
+            xSemaphoreGive(s_dg_mutex);
+            printf("Set w[%u][%u] = %+.4f\r\n", o, f, val);
+        } else {
+            printf("Usage: dingrid set w <0..3> <0..5> <val>\r\n");
+        }
+    } else if (strncmp(args, "set b ", 6) == 0) {
+        unsigned o = 0;
+        float val = 0.0f;
+        if (sscanf(args + 6, "%u %f", &o, &val) == 2 && o < DG_NUM_OUTPUTS) {
+            if (val < DG_W_MIN) val = DG_W_MIN;
+            if (val > DG_W_MAX) val = DG_W_MAX;
+            xSemaphoreTake(s_dg_mutex, portMAX_DELAY);
+            s_dg_ctx.policy.b[o] = val;
+            xSemaphoreGive(s_dg_mutex);
+            printf("Set b[%u] = %+.4f\r\n", o, val);
+        } else {
+            printf("Usage: dingrid set b <0..3> <val>\r\n");
+        }
+    } else if (strncmp(args, "set ch ", 7) == 0) {
+        unsigned c = 0;
+        unsigned long hz = 0;
+        if (sscanf(args + 7, "%u %lu", &c, &hz) == 2 &&
+            c < DG_MAX_CHANNELS && hz >= 410000000UL && hz <= 525000000UL) {
+            xSemaphoreTake(s_dg_mutex, portMAX_DELAY);
+            s_dg_ctx.channels[c].freq_hz = (uint32_t)hz;
+            xSemaphoreGive(s_dg_mutex);
+            printf("Set CH%u freq = %lu Hz\r\n", c, hz);
+        } else {
+            printf("Usage: dingrid set ch <0..3> <freq_hz>\r\n");
+        }
+    } else {
+        printf("Usage: dingrid [status|logs [N]|hex [N]|ch|kf|weights|step|on|off|reset|\r\n"
+               "                set w <o> <f> <val>|set b <o> <val>|set ch <c> <hz>]\r\n");
     }
 }

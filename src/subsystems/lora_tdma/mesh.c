@@ -476,6 +476,9 @@ bool mesh_on_slot_tick(uint32_t current_slot, uint8_t *out_tx_buf, size_t max_le
     uint32_t slot_in_sf = current_slot % TDMA_MAX_SLOTS;
     if (slot_in_sf == 0) {
         prune_expired_peers_locked(now_ms);
+    }
+    if ((s_state == MESH_STATE_MASTER || s_state == MESH_STATE_SYNCED) &&
+        slot_in_sf == s_my_slot) {
         dg_adapter_on_superframe(current_slot / TDMA_MAX_SLOTS,
                                  s_node_id,
                                  (uint8_t)(count_active_peers_locked() + 1U),
