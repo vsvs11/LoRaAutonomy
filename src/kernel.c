@@ -51,7 +51,7 @@ kernel_err_t create_task(const char *name, TaskFunction_t func, void *arg,
     if (func == NULL || name == NULL) {
         return KERNEL_STATUS_INVALID;
     }
-    if (stack_bytes < 1024 || stack_bytes > 16384) {
+    if (stack_bytes < 1024 || stack_bytes > 32768) {
         return KERNEL_STATUS_INVALID;
     }
     if (priority >= configMAX_PRIORITIES || (int)subsys_id >= SUBSYS_COUNT) {
