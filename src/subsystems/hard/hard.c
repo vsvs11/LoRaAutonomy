@@ -229,12 +229,16 @@ void hard_task(void *pvParameters) {
         ESP_LOGW(TAG, "DS3231 not responding on I2C0");
     }
 
+#if (DS18B20_PIN >= 0)
     ds18b20_init();
     s_telem.ds18b20_online = ds18b20_reset();
     if (!s_telem.ds18b20_online) {
         s_telem.fault_mask |= HARD_FAULT_TEMP;
         ESP_LOGW(TAG, "DS18B20 not detected on GPIO %d", DS18B20_PIN);
     }
+#else
+    s_telem.ds18b20_online = false;
+#endif
 
     /* Keep GNSS rail OFF at boot; ECO power arbiter schedules GNSS sync leases */
     hard_early_clamp_rails();

@@ -40,6 +40,16 @@ typedef struct {
 static SemaphoreHandle_t s_mesh_mutex        = NULL;
 static mesh_state_t      s_state             = MESH_STATE_LISTEN;
 static mesh_state_t      s_prev_state        = MESH_STATE_LISTEN;
+
+#define RCMD_QUEUE_DEPTH 4
+typedef struct {
+    bool    valid;
+    uint8_t sender_id;
+    char    cmd[LORA_MAX_MSG_LEN + 1];
+} pending_cmd_t;
+static pending_cmd_t s_rcmd_q[RCMD_QUEUE_DEPTH];
+static uint8_t       s_rcmd_head = 0;
+static uint8_t       s_rcmd_tail = 0;
 static uint8_t           s_node_id           = 1;
 static uint8_t           s_master_id         = 0;
 static uint8_t           s_my_slot           = 0;
@@ -384,6 +394,33 @@ bool mesh_on_rx_frame(const uint8_t *raw, int len, int rssi, float snr, uint32_t
                 ESP_LOGI(TAG, "MSG from Node %u (via %u, RSSI=%d): %s",
                          in->id_sender, in->id_relay, rssi, msg_txt);
             }
+        } else if (in->type_paket == PKT_TYPE_CMD) {
+            if (in->id_recipient == PKT_ADDR_BROADCAST || in->id_recipient == s_node_id) {
+                char cmd_txt[LORA_MAX_MSG_LEN + 1];
+                size_t copy_len = (in->payload_len < LORA_MAX_MSG_LEN) ? in->payload_len : LORA_MAX_MSG_LEN;
+                memcpy(cmd_txt, in->payload, copy_len);
+                cmd_txt[copy_len] = '\0';
+                ESP_LOGI(TAG, "CMD from Node %u (via %u, RSSI=%d): %s",
+                         in->id_sender, in->id_relay, rssi, cmd_txt);
+                pending_cmd_t *slot = &s_rcmd_q[s_rcmd_head];
+                slot->valid     = true;
+                slot->sender_id = in->id_sender;
+                strncpy(slot->cmd, cmd_txt, sizeof(slot->cmd) - 1);
+                slot->cmd[sizeof(slot->cmd) - 1] = '\0';
+                s_rcmd_head = (uint8_t)((s_rcmd_head + 1U) % RCMD_QUEUE_DEPTH);
+                if (s_rcmd_head == s_rcmd_tail) {
+                    s_rcmd_tail = (uint8_t)((s_rcmd_tail + 1U) % RCMD_QUEUE_DEPTH);
+                }
+            }
+        } else if (in->type_paket == PKT_TYPE_CMD_RESP) {
+            if (in->id_recipient == PKT_ADDR_BROADCAST || in->id_recipient == s_node_id) {
+                char resp_txt[LORA_MAX_MSG_LEN + 1];
+                size_t copy_len = (in->payload_len < LORA_MAX_MSG_LEN) ? in->payload_len : LORA_MAX_MSG_LEN;
+                memcpy(resp_txt, in->payload, copy_len);
+                resp_txt[copy_len] = '\0';
+                ESP_LOGI(TAG, "CMD RESP from Node %u (via %u, RSSI=%d SNR=%.1f): %s",
+                         in->id_sender, in->id_relay, rssi, snr, resp_txt);
+            }
         } else if (in->type_paket == PKT_TYPE_TELEMETRY && in->payload_len == sizeof(telemetry_payload_t)) {
             telemetry_payload_t pl;
             memcpy(&pl, in->payload, sizeof(pl));
@@ -403,7 +440,10 @@ bool mesh_on_rx_frame(const uint8_t *raw, int len, int rssi, float snr, uint32_t
                                     (((s_current_slot / TDMA_MAX_SLOTS) & 1U) == 0U));
         if (in->ttl > 1 && in->id_recipient != s_node_id &&
             !suppress_rival_telem_relay && !skip_telem_relay_sf &&
-            (in->type_paket == PKT_TYPE_MSG || in->type_paket == PKT_TYPE_TELEMETRY)) {
+            (in->type_paket == PKT_TYPE_MSG ||
+             in->type_paket == PKT_TYPE_TELEMETRY ||
+             in->type_paket == PKT_TYPE_CMD ||
+             in->type_paket == PKT_TYPE_CMD_RESP)) {
             uint8_t relay_buf[LORA_MAX_FRAME_LEN];
             memcpy(relay_buf, raw, expected);
             packet_handle_t *rf = (packet_handle_t *)relay_buf;
@@ -560,10 +600,11 @@ bool mesh_on_slot_tick(uint32_t current_slot, uint8_t *out_tx_buf, size_t max_le
     return do_tx;
 }
 
-int mesh_queue_text_msg(uint8_t dest_id, const char *text) {
+static int mesh_queue_typed_str(uint8_t dest_id, uint8_t pkt_type, const char *text) {
     if (text == NULL || s_mesh_mutex == NULL) return -1;
     size_t tlen = strlen(text);
-    if (tlen == 0 || tlen > LORA_MAX_MSG_LEN) return -1;
+    if (tlen == 0) return -1;
+    if (tlen > LORA_MAX_MSG_LEN) tlen = LORA_MAX_MSG_LEN;
 
     uint8_t frame[LORA_MAX_FRAME_LEN];
     size_t total = sizeof(packet_handle_t) + tlen;
@@ -574,7 +615,7 @@ int mesh_queue_text_msg(uint8_t dest_id, const char *text) {
     pkt->id_recipient = dest_id;
     pkt->id_sender    = s_node_id;
     pkt->id_relay     = s_node_id;
-    pkt->type_paket   = PKT_TYPE_MSG;
+    pkt->type_paket   = pkt_type;
     pkt->ttl          = TDMA_DEFAULT_TTL;
     pkt->slot_idx     = s_my_slot;
     pkt->master_id    = s_master_id;
@@ -588,6 +629,36 @@ int mesh_queue_text_msg(uint8_t dest_id, const char *text) {
     xSemaphoreGive(s_mesh_mutex);
 
     return lora_tx_queue_push(frame, (uint8_t)total, LORA_TX_PRIO_MSG);
+}
+
+int mesh_queue_text_msg(uint8_t dest_id, const char *text) {
+    return mesh_queue_typed_str(dest_id, PKT_TYPE_MSG, text);
+}
+
+int mesh_queue_cmd(uint8_t dest_id, const char *cmd_str) {
+    return mesh_queue_typed_str(dest_id, PKT_TYPE_CMD, cmd_str);
+}
+
+int mesh_queue_cmd_resp(uint8_t dest_id, const char *resp_str) {
+    return mesh_queue_typed_str(dest_id, PKT_TYPE_CMD_RESP, resp_str);
+}
+
+bool mesh_take_pending_cmd(uint8_t *out_sender, char *out_cmd, size_t max_len) {
+    if (s_mesh_mutex == NULL || out_sender == NULL || out_cmd == NULL || max_len == 0) {
+        return false;
+    }
+    bool found = false;
+    xSemaphoreTake(s_mesh_mutex, portMAX_DELAY);
+    if (s_rcmd_tail != s_rcmd_head && s_rcmd_q[s_rcmd_tail].valid) {
+        *out_sender = s_rcmd_q[s_rcmd_tail].sender_id;
+        strncpy(out_cmd, s_rcmd_q[s_rcmd_tail].cmd, max_len - 1);
+        out_cmd[max_len - 1] = '\0';
+        s_rcmd_q[s_rcmd_tail].valid = false;
+        s_rcmd_tail = (uint8_t)((s_rcmd_tail + 1U) % RCMD_QUEUE_DEPTH);
+        found = true;
+    }
+    xSemaphoreGive(s_mesh_mutex);
+    return found;
 }
 
 void mesh_get_status(mesh_status_t *out) {

@@ -71,5 +71,8 @@ bool        mesh_on_rx_frame(const uint8_t *raw, int len, int rssi, float snr, u
 bool        mesh_on_slot_tick(uint32_t current_slot, uint8_t *out_tx_buf, size_t max_len, int *out_tx_len);
 
 int         mesh_queue_text_msg(uint8_t dest_id, const char *text);
+int         mesh_queue_cmd(uint8_t dest_id, const char *cmd_str);
+int         mesh_queue_cmd_resp(uint8_t dest_id, const char *resp_str);
+bool        mesh_take_pending_cmd(uint8_t *out_sender, char *out_cmd, size_t max_len);
 void        mesh_get_status(mesh_status_t *out);
 int         mesh_get_peers(mesh_peer_t *out, int max_peers);

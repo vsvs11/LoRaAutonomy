@@ -22,6 +22,8 @@
 #define PKT_TYPE_BEACON     0x01
 #define PKT_TYPE_TELEMETRY  0x02
 #define PKT_TYPE_MSG        0x03
+#define PKT_TYPE_CMD        0x04
+#define PKT_TYPE_CMD_RESP   0x05
 
 #define PKT_ADDR_BROADCAST  0xFF
 

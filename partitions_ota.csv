@@ -1,0 +1,8 @@
+# Name,     Type, SubType, Offset,   Size,     Flags
+# Dual-OTA table for 4 MB+ ESP32 and 8 MB ESP32-C6 flash (1.5 MB per OTA slot).
+# Fits full Wi-Fi + TCP CLI + LoRaOTA + DinGrid v2 (~910 KB) with >600 KB headroom!
+nvs,        data, nvs,     0x9000,   0x5000,
+otadata,    data, ota,     0xe000,   0x2000,
+phy_init,   data, phy,     0x10000,  0x1000,
+ota_0,      app,  ota_0,   0x20000,  0x180000,
+ota_1,      app,  ota_1,   0x1A0000, 0x180000,

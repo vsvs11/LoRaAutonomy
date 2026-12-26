@@ -26,6 +26,8 @@
 #include "subsystems/hard/hard.h"
 #include "subsystems/eco/eco.h"
 #include "subsystems/lora_tdma/tdma.h"
+#include "subsystems/lora_ota/lora_ota.h"
+#include "subsystems/net/wifi_cli.h"
 
 static const char *TAG = "boot";
 
@@ -87,4 +89,14 @@ void app_main(void) {
 
     vTaskDelay(pdMS_TO_TICKS(200));
     create_task("cli",      cli_task,            NULL, CLI_TASK_STACK, 4, NULL, SUBSYS_CORE);
+
+    /* Confirm running OTA image valid after all subsystems start cleanly */
+    vTaskDelay(pdMS_TO_TICKS(500));
+    lora_ota_confirm_running();
+
+#if defined(WIFI_AUTOSTART) && (WIFI_AUTOSTART)
+    /* Start Wi-Fi STA + TCP remote CLI (:2323) after LoRa rail stabilizes */
+    vTaskDelay(pdMS_TO_TICKS(3500));
+    wifi_cli_autostart();
+#endif
 }

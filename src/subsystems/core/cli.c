@@ -21,6 +21,8 @@
 #include "subsystems/hard/hard.h"
 #include "subsystems/lora_tdma/mesh.h"
 #include "subsystems/lora_tdma/tdma.h"
+#include "subsystems/lora_ota/lora_ota.h"
+#include "subsystems/net/wifi_cli.h"
 #include "subsystems/dingrid_adapter/dg_adapter.h"
 #include "drivers/i2c_bus.h"
 #include "drivers/sx127x.h"
@@ -48,6 +50,7 @@ static void cli_print_help(void) {
     printf("  mesh                       - D-TDMA state, slot bitmap, and RF counters\r\n");
     printf("  peers                      - List discovered mesh nodes (up to 16)\r\n");
     printf("  send <id|all> <text>       - Queue mesh text message (with multi-hop relay)\r\n");
+    printf("  cmd <id|all> <command>     - Execute CLI command remotely over LoRa\r\n");
     printf("  eco                        - Battery telemetry & power-rail arbiter state\r\n");
     printf("  eco mode <auto|normal|save|crit> - Override or restore ECO power policy\r\n");
     printf("  gps <on|off|sync|status>   - Control GNSS power lease via ECO arbiter\r\n");
@@ -309,6 +312,69 @@ static void cmd_send(char *args) {
     }
 }
 
+static void cmd_remote(char *args) {
+    if (args == NULL) {
+        printf("Usage: cmd <id|all> <cli command>\r\n");
+        return;
+    }
+    char *space = strchr(args, ' ');
+    if (space == NULL || *(space + 1) == '\0') {
+        printf("Usage: cmd <id|all> <cli command>\r\n");
+        return;
+    }
+    *space = '\0';
+    const char *rcmd = space + 1;
+    uint8_t dest = 0xFF;
+    if (strcmp(args, "all") != 0 && strcmp(args, "*") != 0) {
+        int v = atoi(args);
+        if (v < 1 || v > 254) {
+            printf("Destination must be 1..254 or 'all'.\r\n");
+            return;
+        }
+        dest = (uint8_t)v;
+    }
+    if (mesh_queue_cmd(dest, rcmd) == 0) {
+        printf("Queued remote LoRa CMD to %s: \"%s\"\r\n", (dest == 0xFF) ? "ALL" : args, rcmd);
+    } else {
+        printf("Failed to queue remote CMD (TX queue full).\r\n");
+    }
+}
+
+void cli_execute_line(char *line);
+
+static void rcmd_exec_task(void *pv) {
+    (void)pv;
+    uint8_t sender = 0;
+    char cmd_buf[LORA_MAX_MSG_LEN + 1];
+    char resp_buf[LORA_MAX_MSG_LEN + 1];
+    for (;;) {
+        if (mesh_take_pending_cmd(&sender, cmd_buf, sizeof(cmd_buf))) {
+            /* Guard against infinite broadcast loops */
+            if (strncmp(cmd_buf, "cmd ", 4) == 0) {
+                mesh_queue_cmd_resp(sender, "ERR:nested cmd blocked");
+                continue;
+            }
+            /* Save command prefix before cli_execute_line mutates spaces */
+            char cmd_copy[24];
+            strncpy(cmd_copy, cmd_buf, sizeof(cmd_copy) - 1);
+            cmd_copy[sizeof(cmd_copy) - 1] = '\0';
+
+            printf("\r\n[RCMD from %u] %s\r\n", sender, cmd_buf);
+            cli_execute_line(cmd_buf);
+
+            /* Reply with compact live summary */
+            mesh_status_t ms = {0};
+            mesh_get_status(&ms);
+            snprintf(resp_buf, sizeof(resp_buf), "OK:%s|s=%u|c=%u|w=%s|h=%lu",
+                     cmd_copy, ms.my_slot, ms.cluster_size,
+                     wifi_cli_is_up() ? wifi_cli_get_ip() : "off",
+                     (unsigned long)esp_get_free_heap_size());
+            mesh_queue_cmd_resp(sender, resp_buf);
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
 static void cmd_i2c_scan(void) {
     printf("\r\nScanning I2C0 (SDA=%d, SCL=%d)...\r\n", I2C_SDA_NUM, I2C_SCL_NUM);
     int found = 0;
@@ -335,7 +401,7 @@ static void cmd_events(void) {
     }
 }
 
-static void cli_execute_line(char *line) {
+void cli_execute_line(char *line) {
     while (*line && isspace((unsigned char)*line)) line++;
     size_t len = strlen(line);
     while (len > 0 && isspace((unsigned char)line[len - 1])) {
@@ -363,6 +429,8 @@ static void cli_execute_line(char *line) {
         cmd_peers();
     } else if (strcmp(line, "send") == 0) {
         cmd_send(args);
+    } else if (strcmp(line, "cmd") == 0) {
+        cmd_remote(args);
     } else if (strcmp(line, "eco") == 0) {
         cmd_eco(args);
     } else if (strcmp(line, "gps") == 0) {
@@ -399,6 +467,10 @@ static void cli_execute_line(char *line) {
         cmd_events();
     } else if (strcmp(line, "dingrid") == 0 || strcmp(line, "dg") == 0) {
         dg_adapter_handle_cli(args);
+    } else if (strcmp(line, "ota") == 0) {
+        lora_ota_handle_cli(args);
+    } else if (strcmp(line, "wifi") == 0) {
+        wifi_cli_handle_cli(args);
     } else if (strcmp(line, "reg") == 0) {
         if (!lora_is_initialized()) {
             printf("SX127x not initialized.\r\n");
@@ -619,6 +691,7 @@ void cli_task(void *pvParameters) {
     size_t pos = 0;
 
     vTaskDelay(pdMS_TO_TICKS(300));
+    xTaskCreate(rcmd_exec_task, "rcmd", 6144, NULL, 4, NULL);
     printf("\r\n[CLI] Interactive UART terminal ready. Type 'help' or 'log 2' to reduce log noise.\r\n");
     printf("lora> ");
     fflush(stdout);

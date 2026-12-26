@@ -134,6 +134,9 @@ float ds18b20_read_temp(void) {
 }
 
 int ds18b20_init(void) {
+#if (DS18B20_PIN < 0)
+    return 0;
+#else
     gpio_config_t gpio_conf = {
         .pin_bit_mask = (1ULL << DS18B20_PIN),
         .mode         = GPIO_MODE_INPUT_OUTPUT_OD,
@@ -144,4 +147,5 @@ int ds18b20_init(void) {
     gpio_config(&gpio_conf);
     gpio_set_level(DS18B20_PIN, 1);
     return 1;
+#endif
 }
