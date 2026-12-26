@@ -267,7 +267,27 @@ static void test_bash(void) {
     assert(laos_v2_shell_exec("bash /tmp/s.sh ok") == 0);
     assert(strcmp(g_k.stdout_capture, "script:ok:12\n") == 0);
 
-    printf("[PASS] Full LAOS Bash: vars, $((arith)), $(cmd), &&/||, <<<, cd/pwd, alias, if/elif/else, for, while, case, funcs, scripts OK\n");
+    /* 8. Upgraded coreutils flags: mkdir -p -v, cp -v -n -p, chmod -v u+x, rm -f -v */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("mkdir -p -v /tmp/sub/deep") == 0);
+    assert(strstr(g_k.stdout_capture, "/tmp/sub/deep") != NULL);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("chmod -v u+x /tmp/s.sh") == 0);
+    assert(strstr(g_k.stdout_capture, "changed to 0744") != NULL);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("cp -v -p /tmp/s.sh /tmp/s2.sh") == 0);
+    assert(strstr(g_k.stdout_capture, "'/tmp/s.sh' -> '/tmp/s2.sh'") != NULL);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("cp -n /tmp/s.sh /tmp/s2.sh") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("rm -f -v /tmp/s2.sh /tmp/no_such_file") == 0);
+    assert(strstr(g_k.stdout_capture, "removed '/tmp/s2.sh'") != NULL);
+
+    printf("[PASS] Full LAOS Bash: vars, $((arith)), $(cmd), &&/||, <<<, cd/pwd, alias, if/elif/else, for, while, case, funcs, scripts, GNU file ops OK\n");
 }
 
 int main(void) {

@@ -17,11 +17,39 @@
 #include "util_common.h"
 
 int prog_cp(int argc, char **argv) {
-    if (argc < 3) return 1;
-    intptr_t sfd = laos_syscall(SYS_OPEN, (intptr_t)argv[1], LAOS_O_RDONLY, 0);
+    int f_verbose = 0, f_noclobber = 0, f_preserve = 0;
+    int first = 1;
+    while (first < argc && argv[first][0] == '-' && argv[first][1] != '\0') {
+        for (const char *p = argv[first] + 1; *p; p++) {
+            if (*p == 'v') f_verbose = 1;
+            else if (*p == 'n') f_noclobber = 1;
+            else if (*p == 'p') f_preserve = 1;
+        }
+        first++;
+    }
+    if (argc - first < 2) return 1;
+    const char *src = argv[first];
+    const char *dst = argv[first + 1];
+
+    if (f_noclobber) {
+        laos_stat_t dst_st;
+        if (laos_syscall(SYS_STAT, (intptr_t)dst, (intptr_t)&dst_st, 0) == 0) {
+            return 0;
+        }
+    }
+
+    uint16_t mode = 0644;
+    if (f_preserve) {
+        laos_stat_t st;
+        if (laos_syscall(SYS_STAT, (intptr_t)src, (intptr_t)&st, 0) == 0) mode = st.mode;
+    }
+
+    intptr_t sfd = laos_syscall(SYS_OPEN, (intptr_t)src, LAOS_O_RDONLY, 0);
     if (sfd < 0) return (int)-sfd;
-    intptr_t dfd = laos_syscall(SYS_OPEN, (intptr_t)argv[2], LAOS_O_WRONLY | LAOS_O_CREAT | LAOS_O_TRUNC, 0644);
+    intptr_t dfd = laos_syscall(SYS_OPEN, (intptr_t)dst,
+                                LAOS_O_WRONLY | LAOS_O_CREAT | LAOS_O_TRUNC, mode);
     if (dfd < 0) { laos_syscall(SYS_CLOSE, sfd, 0, 0); return (int)-dfd; }
+
     char buf[128];
     intptr_t n;
     while ((n = laos_syscall(SYS_READ, sfd, (intptr_t)buf, sizeof(buf))) > 0) {
@@ -33,5 +61,11 @@ int prog_cp(int argc, char **argv) {
     }
     laos_syscall(SYS_CLOSE, sfd, 0, 0);
     laos_syscall(SYS_CLOSE, dfd, 0, 0);
+    if (f_preserve) laos_syscall(SYS_CHMOD, (intptr_t)dst, (intptr_t)mode, 0);
+    if (f_verbose) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "'%s' -> '%s'\n", src, dst);
+        u_puts(LAOS_STDOUT_FD, msg);
+    }
     return 0;
 }

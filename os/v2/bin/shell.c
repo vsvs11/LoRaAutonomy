@@ -18,9 +18,6 @@
 #include "laos/errno.h"
 #include "laos/vfs.h"
 #include "laos/bash.h"
-#include <ctype.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -28,44 +25,13 @@ typedef struct {
     laos_main_fn main;
 } laos_prog_t;
 
-static void write_str(int fd, const char *s) {
-    laos_syscall(SYS_WRITE, fd, (intptr_t)s, (intptr_t)strlen(s));
-}
-
-/* ---- Userland programs: 100% syscall-only (NO direct kernel struct access!) ---- */
-static int prog_uname(int argc, char **argv) {
-    (void)argc; (void)argv;
-    char buf[128];
-    intptr_t n = laos_syscall(SYS_UNAME, (intptr_t)buf, sizeof(buf), 0);
-    if (n > 0) laos_syscall(SYS_WRITE, LAOS_STDOUT_FD, (intptr_t)buf, n);
-    return (n >= 0) ? 0 : (int)-n;
-}
-
-static int prog_upper(int argc, char **argv) {
-    (void)argc; (void)argv;
-    char buf[128];
-    intptr_t n;
-    while ((n = laos_syscall(SYS_READ, LAOS_STDIN_FD, (intptr_t)buf, sizeof(buf))) > 0) {
-        for (intptr_t i = 0; i < n; i++) buf[i] = (char)toupper((unsigned char)buf[i]);
-        laos_syscall(SYS_WRITE, LAOS_STDOUT_FD, (intptr_t)buf, n);
-    }
-    return 0;
-}
-
-static int prog_id(int argc, char **argv) {
-    (void)argc; (void)argv;
-    char out[64];
-    snprintf(out, sizeof(out), "pid=%ld uid=%ld\n",
-             (long)laos_syscall(SYS_GETPID, 0, 0, 0),
-             (long)laos_syscall(SYS_GETUID, 0, 0, 0));
-    write_str(LAOS_STDOUT_FD, out);
-    return 0;
-}
-
-/* External standalone coreutils (bin/utils) & compiler toolchain */
+/* Standalone coreutils (bin/utils), compiler toolchain, and Bash */
 extern int prog_echo(int argc, char **argv);
+extern int prog_uname(int argc, char **argv);
 extern int prog_cat(int argc, char **argv);
+extern int prog_upper(int argc, char **argv);
 extern int prog_wc(int argc, char **argv);
+extern int prog_id(int argc, char **argv);
 extern int prog_ls(int argc, char **argv);
 extern int prog_touch(int argc, char **argv);
 extern int prog_mkdir(int argc, char **argv);
@@ -86,7 +52,7 @@ extern int prog_whoami(int argc, char **argv);
 extern int prog_lcc(int argc, char **argv);
 extern int prog_lrun(int argc, char **argv);
 
-/* Executable table (/bin) — ZERO else-if chains! */
+/* Executable table (/bin) — ZERO inline programs, ZERO else-if chains! */
 static const laos_prog_t g_bin[] = {
     { "echo",    prog_echo    },
     { "uname",   prog_uname   },
