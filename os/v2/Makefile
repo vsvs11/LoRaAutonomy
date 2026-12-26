@@ -3,10 +3,11 @@
 # LAOS v2.0 POSIX Syscall/VFS/Pipeline Architecture (pure C99, zero heap)
 
 CC     := gcc
-CFLAGS := -std=c99 -O2 -Wall -Wextra -Werror -Iinclude -I../lang
+CFLAGS := -std=c99 -O2 -Wall -Wextra -Werror -Iinclude -I../lang -Ibin/utils
 
-SRCS := kernel/vfs.c kernel/syscall.c bin/shell.c bin/coreutils.c bin/lcc.c ../lang/laos_vm.c
-OBJS := $(SRCS:.c=.o)
+UTIL_SRCS := $(wildcard bin/utils/*.c)
+SRCS      := kernel/vfs.c kernel/syscall.c bin/shell.c bin/lcc.c ../lang/laos_vm.c $(UTIL_SRCS)
+OBJS      := $(SRCS:.c=.o)
 
 .PHONY: all test check-heap clean
 
