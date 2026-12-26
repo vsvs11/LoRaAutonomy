@@ -1,0 +1,23 @@
+# Copyright 2026 vsvs11
+# Licensed under the Apache License, Version 2.0
+# LAOS v2.0 POSIX Syscall/VFS/Pipeline Architecture (pure C99, zero heap)
+
+CC     := gcc
+CFLAGS := -std=c99 -O2 -Wall -Wextra -Werror -Iinclude
+
+SRCS := kernel/vfs.c kernel/syscall.c bin/shell.c
+OBJS := $(SRCS:.c=.o)
+
+.PHONY: all test check-heap clean
+
+all: test
+
+test: $(OBJS) tests/test_posix.c
+	$(CC) $(CFLAGS) tests/test_posix.c $(OBJS) -o build_test_posix
+	./build_test_posix
+
+check-heap: $(OBJS)
+	@! nm -u $(OBJS) | grep -E '\b(malloc|calloc|realloc|free)\b' && echo "OK: ZERO heap allocations across LAOS v2.0 kernel/vfs/syscall/shell!"
+
+clean:
+	rm -f $(OBJS) build_test_posix
