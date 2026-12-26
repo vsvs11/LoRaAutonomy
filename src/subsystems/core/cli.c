@@ -769,10 +769,10 @@ void cli_execute_line(char *line) {
 
                 int64_t t0 = esp_timer_get_time();
                 int ack_ok = 0, tries = 0, ack_rssi = 0, ack_snr_q10 = 0;
-                for (tries = 0; tries < 8; tries++) {
+                for (tries = 0; tries < 12; tries++) {
                     lora_send_packet(pkt, 6 + clen);
                     lora_start_rx_continuous();
-                    int64_t wait_end = esp_timer_get_time() + 650000LL;
+                    int64_t wait_end = esp_timer_get_time() + 1400000LL;
                     while (esp_timer_get_time() < wait_end) {
                         int rl = lora_receive_packet(ack, sizeof(ack));
                         if (rl == 5 && ack[0] == 0xADU &&
@@ -828,6 +828,7 @@ void cli_execute_line(char *line) {
                     /* Already forwarded downstream; just re-ACK upstream */
                     dup_cnt++;
                     ack_up[1] = pkt[1]; ack_up[2] = pkt[2];
+                    esp_rom_delay_us(2000);
                     lora_send_packet(ack_up, 5);
                     lora_start_rx_continuous();
                     continue;
@@ -837,10 +838,11 @@ void cli_execute_line(char *line) {
                 pkt[4] = my_id;
                 pkt[5] = next_id;
                 int dn_ok = 0;
-                for (int tries = 0; tries < 5; tries++) {
+                for (int tries = 0; tries < 2; tries++) {
+                    esp_rom_delay_us(2000);
                     lora_send_packet(pkt, 6 + clen);
                     lora_start_rx_continuous();
-                    int64_t wait_end = esp_timer_get_time() + 420000LL;
+                    int64_t wait_end = esp_timer_get_time() + 260000LL;
                     while (esp_timer_get_time() < wait_end) {
                         int al = lora_receive_packet(ack_dn, sizeof(ack_dn));
                         if (al == 5 && ack_dn[0] == 0xADU &&
