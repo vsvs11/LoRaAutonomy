@@ -27,10 +27,15 @@ extern "C" {
  * Subcommands:
  *   xfer status
  *   xfer cfg [freq_khz] [bw=125|250|500] [sf=7..12] [pwr=2..17] [chunk=16..200] [retries=1..15]
+ *   xfer regs
+ *   xfer diag
+ *   xfer scan [start_khz=432500] [end_khz=435500] [step_khz=100]
  *   xfer ping <dst_id> [count=5]
  *   xfer pong <src_id> [timeout_s=30]
  *   xfer text <dst_id> <message...>
  *   xfer listen [timeout_s=30]
+ *   xfer bit tx <dst_id> [pkts=20] [len=64]
+ *   xfer bit rx <prev_id> [pkts=20] [len=64]
  *   xfer bench tx <dst_id> [bytes=3800]
  *   xfer bench rx <prev_id> [bytes=3800]
  */

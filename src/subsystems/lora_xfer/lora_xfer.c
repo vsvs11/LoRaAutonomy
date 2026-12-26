@@ -22,6 +22,7 @@
 
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -35,6 +36,7 @@
 #define XFER_MAGIC_PONG   0xE2U
 #define XFER_MAGIC_TEXT   0xE3U
 #define XFER_MAGIC_BENCH  0xE4U
+#define XFER_MAGIC_BIT    0xE5U
 #define XFER_MAGIC_ACK    0xEAU
 
 typedef struct {
@@ -82,10 +84,31 @@ static uint32_t xfer_crc32_update(uint32_t crc, const uint8_t *data, size_t len)
     return crc;
 }
 
+static int popcount8(uint8_t v) {
+    int c = 0;
+    while (v) { c += (int)(v & 1U); v >>= 1; }
+    return c;
+}
+
+static uint8_t prbs_byte(uint32_t seq, int idx) {
+    uint32_t x = seq * 0x9E3779B1UL + (uint32_t)idx * 0x85EBCA77UL + 0x5A5AU;
+    x ^= (x >> 13);
+    x *= 0xC2B2AE35UL;
+    return (uint8_t)((x >> 16) & 0xFFU);
+}
+
 typedef struct {
     uint8_t f0, f1, f2, mc1, mc2, pre;
     int     pwr;
 } rf_saved_t;
+
+static void xfer_rf_set_freq_khz(uint32_t freq_khz) {
+    uint32_t frf = (uint32_t)(((uint64_t)freq_khz * 1000ULL << 19) / 32000000ULL);
+    lora_sleep();
+    lora_reg_write(0x06, (uint8_t)((frf >> 16) & 0xFFU));
+    lora_reg_write(0x07, (uint8_t)((frf >> 8) & 0xFFU));
+    lora_reg_write(0x08, (uint8_t)(frf & 0xFFU));
+}
 
 static void xfer_rf_enter(rf_saved_t *sv) {
     sv->f0  = (uint8_t)lora_reg_read(0x06);
@@ -96,16 +119,12 @@ static void xfer_rf_enter(rf_saved_t *sv) {
     sv->pre = (uint8_t)lora_reg_read(0x21);
     sv->pwr = lora_get_tx_power();
 
-    uint32_t frf = (uint32_t)(((uint64_t)s_cfg.freq_khz * 1000ULL << 19) / 32000000ULL);
     uint8_t mc1 = (s_cfg.bw == 500) ? 0x92U : ((s_cfg.bw == 250) ? 0x82U : 0x72U);
-    uint8_t mc2 = (uint8_t)(((s_cfg.sf & 0x0F) << 4) | 0x04U); /* CRC ON */
+    uint8_t mc2 = (uint8_t)(((s_cfg.sf & 0x0F) << 4) | 0x04U);
 
     esp_log_level_set("*", ESP_LOG_NONE);
     tdma_set_rf_suspend(true);
-    lora_sleep();
-    lora_reg_write(0x06, (uint8_t)((frf >> 16) & 0xFFU));
-    lora_reg_write(0x07, (uint8_t)((frf >> 8) & 0xFFU));
-    lora_reg_write(0x08, (uint8_t)(frf & 0xFFU));
+    xfer_rf_set_freq_khz(s_cfg.freq_khz);
     lora_idle();
     lora_reg_write(0x1D, mc1);
     lora_reg_write(0x1E, mc2);
@@ -133,8 +152,272 @@ static uint8_t xfer_my_id(void) {
     return ms.node_id;
 }
 
+static void xfer_dump_regs(const char *tag) {
+    uint8_t op   = (uint8_t)lora_reg_read(0x01);
+    uint8_t f0   = (uint8_t)lora_reg_read(0x06);
+    uint8_t f1   = (uint8_t)lora_reg_read(0x07);
+    uint8_t f2   = (uint8_t)lora_reg_read(0x08);
+    uint8_t pa   = (uint8_t)lora_reg_read(0x09);
+    uint8_t ocp  = (uint8_t)lora_reg_read(0x0B);
+    uint8_t lna  = (uint8_t)lora_reg_read(0x0C);
+    uint8_t fptr = (uint8_t)lora_reg_read(0x0D);
+    uint8_t ftx  = (uint8_t)lora_reg_read(0x0E);
+    uint8_t frx  = (uint8_t)lora_reg_read(0x0F);
+    uint8_t fcur = (uint8_t)lora_reg_read(0x10);
+    uint8_t irq  = (uint8_t)lora_reg_read(0x12);
+    uint8_t nby  = (uint8_t)lora_reg_read(0x13);
+    uint8_t mst  = (uint8_t)lora_reg_read(0x18);
+    int8_t  snr  = (int8_t)lora_reg_read(0x19);
+    uint8_t prss = (uint8_t)lora_reg_read(0x1A);
+    uint8_t rss  = (uint8_t)lora_reg_read(0x1B);
+    uint8_t mc1  = (uint8_t)lora_reg_read(0x1D);
+    uint8_t mc2  = (uint8_t)lora_reg_read(0x1E);
+    uint8_t pre  = (uint8_t)lora_reg_read(0x21);
+    uint8_t mc3  = (uint8_t)lora_reg_read(0x26);
+    uint8_t sw   = (uint8_t)lora_reg_read(0x39);
+    uint8_t ver  = (uint8_t)lora_reg_read(0x42);
+
+    uint32_t frf = ((uint32_t)f0 << 16) | ((uint32_t)f1 << 8) | f2;
+    uint32_t f_hz = (uint32_t)(((uint64_t)frf * 32000000ULL) >> 19);
+    static const char *modes[8] = {"SLEEP","STDBY","FSTX","TX","FSRX","RXCONT","RXSNG","CAD"};
+    const char *mstr = modes[op & 0x07U];
+    int bw_idx = (mc1 >> 4) & 0x0F;
+    const int bw_tab[10] = {7, 10, 15, 20, 31, 41, 62, 125, 250, 500};
+    int bw_khz = (bw_idx < 10) ? bw_tab[bw_idx] : -1;
+
+    printf("--- SX127x REGS [%s] (ver=0x%02X) ---\r\n", tag ? tag : "NOW", ver);
+    printf("  OpMode=0x%02X (LoRa=%d %s) | Freq=%lu Hz (0x%06lX) | SW=0x%02X\r\n",
+           op, (op >> 7) & 1, mstr, (unsigned long)f_hz, (unsigned long)frf, sw);
+    printf("  MC1=0x%02X (BW=%d CR=4/%d IH=%d) | MC2=0x%02X (SF%d CRC=%d) | MC3=0x%02X | Pre=%u\r\n",
+           mc1, bw_khz, ((mc1 >> 1) & 7) + 4, mc1 & 1, mc2, (mc2 >> 4) & 0xF, (mc2 >> 2) & 1, mc3, pre);
+    printf("  PA=0x%02X OCP=0x%02X LNA=0x%02X | FIFO ptr=0x%02X tx=0x%02X rx=0x%02X cur=0x%02X nbytes=%u\r\n",
+           pa, ocp, lna, fptr, ftx, frx, fcur, nby);
+    printf("  IRQ=0x%02X [TO=%d RXD=%d CRC=%d VHDR=%d TXD=%d CAD=%d] | ModemStat=0x%02X\r\n",
+           irq, (irq>>7)&1, (irq>>6)&1, (irq>>5)&1, (irq>>4)&1, (irq>>3)&1, (irq>>2)&1, mst);
+    printf("  PktRSSI=%d dBm | InstRSSI=%d dBm | PktSNR=%.2f dB\r\n",
+           (int)prss - 164, (int)rss - 164, snr * 0.25f);
+    fflush(stdout);
+}
+
+static int xfer_sample_noise_dbm(uint32_t freq_khz, int samples) {
+    xfer_rf_set_freq_khz(freq_khz);
+    lora_start_rx_continuous();
+    esp_rom_delay_us(1500);
+    int sum = 0;
+    for (int i = 0; i < samples; i++) {
+        sum += (int)lora_reg_read(0x1B) - 164;
+        esp_rom_delay_us(800);
+    }
+    return sum / (samples > 0 ? samples : 1);
+}
+
+static void xfer_run_scan(uint32_t start_khz, uint32_t end_khz, uint32_t step_khz) {
+    if (start_khz < 410000U) start_khz = 410000U;
+    if (end_khz > 525000U) end_khz = 525000U;
+    if (step_khz < 25U) step_khz = 25U;
+    if (end_khz <= start_khz) end_khz = start_khz + 1000U;
+
+    rf_saved_t sv;
+    xfer_rf_enter(&sv);
+    printf("XFER_SCAN %lu..%lu kHz step=%lu kHz (BW%d)\r\n",
+           (unsigned long)start_khz, (unsigned long)end_khz, (unsigned long)step_khz, s_cfg.bw);
+    int best_dbm = 0;
+    uint32_t best_khz = start_khz;
+    for (uint32_t f = start_khz; f <= end_khz; f += step_khz) {
+        int dbm = xfer_sample_noise_dbm(f, 12);
+        if (f == start_khz || dbm < best_dbm) {
+            best_dbm = dbm;
+            best_khz = f;
+        }
+        int bar = (dbm + 140) / 2;
+        if (bar < 0) bar = 0;
+        if (bar > 32) bar = 32;
+        char bars[34];
+        memset(bars, '#', (size_t)bar);
+        bars[bar] = '\0';
+        printf("  %lu.%03lu MHz: %4d dBm |%s\r\n",
+               (unsigned long)(f / 1000U), (unsigned long)(f % 1000U), dbm, bars);
+        vTaskDelay(1);
+    }
+    printf("XFER_SCAN_BEST: %lu.%03lu MHz (%d dBm)\r\n",
+           (unsigned long)(best_khz / 1000U), (unsigned long)(best_khz % 1000U), best_dbm);
+    fflush(stdout);
+    xfer_rf_exit(&sv);
+}
+
+static void xfer_run_diag(void) {
+    mesh_status_t ms = {0};
+    mesh_get_status(&ms);
+    printf("\r\n=== LORA XFER FULL DIAGNOSTICS ===\r\n");
+    printf("NodeID=%u | Master=%u | Slot=%u/%u | Cluster=%u | Heap=%lu B (min %lu B)\r\n",
+           ms.node_id, ms.master_id, ms.my_slot, ms.max_slots, ms.cluster_size,
+           (unsigned long)esp_get_free_heap_size(),
+           (unsigned long)esp_get_minimum_free_heap_size());
+    printf("XferCfg: freq=%lu.%03lu MHz | BW=%d kHz | SF%d | PWR=%d dBm | chunk=%d B | ret=%d\r\n",
+           (unsigned long)(s_cfg.freq_khz / 1000U), (unsigned long)(s_cfg.freq_khz % 1000U),
+           s_cfg.bw, s_cfg.sf, s_cfg.pwr_dbm, s_cfg.chunk_bytes, s_cfg.max_retries);
+
+    /* Quick SPI read/write loopback check on SyncWord (0x39) while suspended */
+    rf_saved_t sv;
+    xfer_rf_enter(&sv);
+    uint8_t orig_sw = (uint8_t)lora_reg_read(0x39);
+    lora_reg_write(0x39, 0xA5U);
+    uint8_t rd1 = (uint8_t)lora_reg_read(0x39);
+    lora_reg_write(0x39, orig_sw);
+    uint8_t rd2 = (uint8_t)lora_reg_read(0x39);
+    printf("SPI Check: SyncWord write 0xA5 -> read 0x%02X | restore 0x%02X -> read 0x%02X [%s]\r\n",
+           rd1, orig_sw, rd2, (rd1 == 0xA5U && rd2 == orig_sw) ? "OK" : "FAIL");
+
+    const uint32_t freqs[4] = { 433000U, 433125U, 433800U, 434500U };
+    printf("Channel Noise Floor (16 samples/ch):\r\n");
+    for (int i = 0; i < 4; i++) {
+        int dbm = xfer_sample_noise_dbm(freqs[i], 16);
+        printf("  %lu.%03lu MHz -> %4d dBm\r\n",
+               (unsigned long)(freqs[i] / 1000U), (unsigned long)(freqs[i] % 1000U), dbm);
+    }
+    xfer_dump_regs("DIAG");
+    xfer_rf_exit(&sv);
+}
+
+static void xfer_run_bit_tx(uint8_t dst_id, int pkts, int plen) {
+    if (pkts < 1) pkts = 1;
+    if (pkts > 200) pkts = 200;
+    if (plen < 8) plen = 8;
+    if (plen > 200) plen = 200;
+    uint8_t my_id = xfer_my_id();
+
+    rf_saved_t sv;
+    xfer_rf_enter(&sv);
+    printf("XFER_BIT_TX_READY id=%u dst=%u pkts=%d len=%d freq=%lu.%03luMHz BW%d/SF%d pwr=%d\n",
+           my_id, dst_id, pkts, plen, (unsigned long)(s_cfg.freq_khz / 1000U),
+           (unsigned long)(s_cfg.freq_khz % 1000U), s_cfg.bw, s_cfg.sf, s_cfg.pwr_dbm);
+    fflush(stdout);
+
+    uint8_t pkt[220];
+    int ok = 0, miss = 0;
+    float rssi_sum = 0.0f, snr_sum = 0.0f;
+    uint8_t ack[16];
+    int64_t t0 = esp_timer_get_time();
+
+    for (int seq = 0; seq < pkts; seq++) {
+        pkt[0] = XFER_MAGIC_BIT;
+        pkt[1] = (uint8_t)(seq & 0xFFU);
+        pkt[2] = (uint8_t)plen;
+        pkt[3] = my_id;
+        pkt[4] = dst_id;
+        for (int i = 0; i < plen; i++) {
+            pkt[5 + i] = prbs_byte((uint32_t)seq, i);
+        }
+        lora_send_packet(pkt, 5 + plen);
+        lora_start_rx_continuous();
+
+        bool got_ack = false;
+        int64_t deadline = esp_timer_get_time() + 260000LL;
+        while (esp_timer_get_time() < deadline) {
+            int rl = lora_receive_packet(ack, sizeof(ack));
+            if (rl == 4 && ack[0] == XFER_MAGIC_ACK && ack[1] == (uint8_t)seq && ack[2] == dst_id && ack[3] == my_id) {
+                rssi_sum += (float)lora_packet_rssi();
+                snr_sum += lora_packet_snr();
+                got_ack = true;
+                break;
+            }
+            vTaskDelay(1);
+        }
+        if (got_ack) ok++;
+        else miss++;
+        if ((seq % 5) == 0 || !got_ack) {
+            printf("  [bit %02d/%02d] ack=%s\n", seq + 1, pkts, got_ack ? "OK" : "MISS");
+            fflush(stdout);
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    int ms = (int)((esp_timer_get_time() - t0) / 1000LL);
+    printf("XFER_BIT_TX_DONE ok=%d/%d miss=%d avg_rssi=%.1f avg_snr=%+.1f ms=%d\n",
+           ok, pkts, miss, ok ? (rssi_sum / ok) : 0.0f, ok ? (snr_sum / ok) : 0.0f, ms);
+    if (miss > pkts / 2) xfer_dump_regs("BIT_TX_FAIL");
+    fflush(stdout);
+    xfer_rf_exit(&sv);
+}
+
+static void xfer_run_bit_rx(uint8_t prev_id, int pkts, int plen) {
+    if (pkts < 1) pkts = 1;
+    if (pkts > 200) pkts = 200;
+    if (plen < 8) plen = 8;
+    if (plen > 200) plen = 200;
+    uint8_t my_id = xfer_my_id();
+
+    rf_saved_t sv;
+    xfer_rf_enter(&sv);
+    lora_start_rx_continuous();
+    printf("XFER_BIT_RX_READY id=%u prev=%u pkts=%d len=%d freq=%lu.%03luMHz BW%d/SF%d\n",
+           my_id, prev_id, pkts, plen, (unsigned long)(s_cfg.freq_khz / 1000U),
+           (unsigned long)(s_cfg.freq_khz % 1000U), s_cfg.bw, s_cfg.sf);
+    fflush(stdout);
+
+    uint8_t rx[255];
+    uint8_t ack[4] = { XFER_MAGIC_ACK, 0, my_id, prev_id };
+    int ok_pkts = 0, bad_bits = 0, bad_bytes = 0, total_bits = 0, crc_err = 0;
+    int rssi_min = 0, rssi_max = -200, rssi_sum = 0;
+    float snr_min = 99.0f, snr_max = -99.0f, snr_sum = 0.0f;
+    int64_t last_rx = esp_timer_get_time();
+
+    while (ok_pkts + crc_err < pkts) {
+        if ((esp_timer_get_time() - last_rx) > 20000000LL) break;
+        int rl = lora_receive_packet(rx, sizeof(rx));
+        if (rl < 0) {
+            crc_err++;
+            last_rx = esp_timer_get_time();
+            continue;
+        }
+        if (rl == 0) { vTaskDelay(1); continue; }
+        if (rl < 5 || rx[0] != XFER_MAGIC_BIT || rx[3] != prev_id || rx[4] != my_id) continue;
+        uint8_t seq = rx[1];
+        int p_len = rx[2];
+        if (rl != 5 + p_len) continue;
+        last_rx = esp_timer_get_time();
+
+        int rssi = lora_packet_rssi();
+        float snr = lora_packet_snr();
+        if (ok_pkts == 0 || rssi < rssi_min) rssi_min = rssi;
+        if (rssi > rssi_max) rssi_max = rssi;
+        if (snr < snr_min) snr_min = snr;
+        if (snr > snr_max) snr_max = snr;
+        rssi_sum += rssi;
+        snr_sum += snr;
+
+        int pkt_bad = 0;
+        for (int i = 0; i < p_len; i++) {
+            uint8_t diff = (uint8_t)(rx[5 + i] ^ prbs_byte((uint32_t)seq, i));
+            total_bits += 8;
+            if (diff) {
+                bad_bytes++;
+                bad_bits += popcount8(diff);
+                pkt_bad++;
+            }
+        }
+        ok_pkts++;
+        ack[1] = seq;
+        esp_rom_delay_us(2000);
+        lora_send_packet(ack, 4);
+        lora_start_rx_continuous();
+        if (pkt_bad) {
+            printf("  [bit seq=%u] MISMATCH bad_bytes=%d rssi=%d snr=%+.1f\n", seq, pkt_bad, rssi, snr);
+            fflush(stdout);
+        }
+    }
+
+    float ber = (total_bits > 0) ? ((float)bad_bits / (float)total_bits) : 0.0f;
+    printf("XFER_BIT_RX_DONE ok=%d/%d crc_err=%d bad_bytes=%d bad_bits=%d/%d (BER=%.2e) RSSI=%d/%d/%d SNR=%.1f/%.1f/%.1f\n",
+           ok_pkts, pkts, crc_err, bad_bytes, bad_bits, total_bits, ber,
+           ok_pkts ? rssi_min : 0, ok_pkts ? (rssi_sum / ok_pkts) : 0, ok_pkts ? rssi_max : 0,
+           ok_pkts ? snr_min : 0.0f, ok_pkts ? (snr_sum / ok_pkts) : 0.0f, ok_pkts ? snr_max : 0.0f);
+    if (ok_pkts < pkts) xfer_dump_regs("BIT_RX_INCOMPLETE");
+    fflush(stdout);
+    xfer_rf_exit(&sv);
+}
+
 static void xfer_print_status(void) {
-    printf("\r\n--- LORA XFER CONSOLE UTILITY ---\r\n");
+    printf("\r\n--- LORA XFER CONSOLE & DIAGNOSTICS ---\r\n");
     printf("Config : freq=%lu.%03lu MHz | BW=%d kHz | SF%d | PWR=%d dBm | chunk=%d B | retries=%d\r\n",
            (unsigned long)(s_cfg.freq_khz / 1000U),
            (unsigned long)(s_cfg.freq_khz % 1000U),
@@ -152,14 +435,13 @@ static void xfer_print_status(void) {
         printf("Last   : (no transfers yet)\r\n");
     }
     printf("Usage  :\r\n");
-    printf("  xfer status\r\n");
+    printf("  xfer status | regs | diag\r\n");
+    printf("  xfer scan [start_khz=432500] [end_khz=435500] [step_khz=100]\r\n");
     printf("  xfer cfg [freq_khz] [bw=125|250|500] [sf=7..12] [pwr=2..17] [chunk=16..200] [retries=1..15]\r\n");
-    printf("  xfer ping <dst_id> [count=5]\r\n");
-    printf("  xfer pong <src_id> [timeout_s=30]\r\n");
-    printf("  xfer text <dst_id> <message...>\r\n");
-    printf("  xfer listen [timeout_s=30]\r\n");
-    printf("  xfer bench tx <dst_id> [bytes=3800]\r\n");
-    printf("  xfer bench rx <prev_id> [bytes=3800]\r\n");
+    printf("  xfer ping <dst_id> [count=5] | xfer pong <src_id> [timeout_s=30]\r\n");
+    printf("  xfer text <dst_id> <message...> | xfer listen [timeout_s=30]\r\n");
+    printf("  xfer bit <tx|rx> <peer_id> [pkts=20] [len=64]\r\n");
+    printf("  xfer bench <tx|rx> <peer_id> [bytes=3800]\r\n");
 }
 
 static void xfer_run_ping(uint8_t dst_id, int count) {
@@ -172,7 +454,7 @@ static void xfer_run_ping(uint8_t dst_id, int count) {
     int ok_cnt = 0;
     float rssi_sum = 0.0f, snr_sum = 0.0f;
     int64_t rtt_min = 999999, rtt_max = 0, rtt_sum = 0;
-    uint8_t pkt[8] = { XFER_MAGIC_PING, 0, my_id, dst_id, 0, 0, 0, 0 };
+    uint8_t pkt[4] = { XFER_MAGIC_PING, 0, my_id, dst_id };
     uint8_t rx[16];
 
     printf("XFER_PING dst=%u count=%d freq=%lu.%03luMHz BW%d/SF%d\n",
@@ -223,6 +505,7 @@ static void xfer_run_ping(uint8_t dst_id, int count) {
                (long long)rtt_max, rssi_sum / ok_cnt, snr_sum / ok_cnt);
     } else {
         printf("XFER_PING_DONE ok=0/%d loss=100%%\n", count);
+        xfer_dump_regs("PING_FAIL");
     }
     fflush(stdout);
     xfer_rf_exit(&sv);
@@ -231,10 +514,7 @@ static void xfer_run_ping(uint8_t dst_id, int count) {
 static void xfer_run_text(uint8_t dst_id, const char *msg) {
     uint8_t my_id = xfer_my_id();
     size_t mlen = strlen(msg);
-    if (mlen == 0) {
-        printf("Empty message.\r\n");
-        return;
-    }
+    if (mlen == 0) { printf("Empty message.\r\n"); return; }
     if (mlen > 180U) mlen = 180U;
 
     uint8_t pkt[192];
@@ -304,10 +584,7 @@ static void xfer_run_listen(uint8_t filter_src, int timeout_s) {
 
         if (rl == 4 && rx[0] == XFER_MAGIC_PING && rx[3] == my_id &&
             (filter_src == 0 || rx[2] == filter_src)) {
-            ack[0] = XFER_MAGIC_PONG;
-            ack[1] = rx[1];
-            ack[2] = my_id;
-            ack[3] = rx[2];
+            ack[0] = XFER_MAGIC_PONG; ack[1] = rx[1]; ack[2] = my_id; ack[3] = rx[2];
             esp_rom_delay_us(2000);
             lora_send_packet(ack, 4);
             lora_start_rx_continuous();
@@ -322,10 +599,7 @@ static void xfer_run_listen(uint8_t filter_src, int timeout_s) {
                 uint16_t rx_c = (uint16_t)rx[4] | ((uint16_t)rx[5] << 8);
                 uint16_t ca_c = dg_crc16_ccitt(rx + 6, mlen);
                 if (rx_c == ca_c) {
-                    ack[0] = XFER_MAGIC_ACK;
-                    ack[1] = my_id;
-                    ack[2] = rx[1];
-                    ack[3] = 0U;
+                    ack[0] = XFER_MAGIC_ACK; ack[1] = my_id; ack[2] = rx[1]; ack[3] = 0U;
                     esp_rom_delay_us(2000);
                     lora_send_packet(ack, 4);
                     lora_start_rx_continuous();
@@ -376,13 +650,12 @@ static void xfer_run_bench_tx(uint8_t dst_id, uint32_t total_bytes) {
         pkt[4] = my_id;
         pkt[5] = dst_id;
         for (int i = 0; i < clen; i++) {
-            pkt[6 + i] = (uint8_t)((seq * 37U + (uint32_t)i * 13U + 0x5AU) & 0xFFU);
+            pkt[6 + i] = prbs_byte(seq, i);
         }
         crc = xfer_crc32_update(crc, pkt + 6, (size_t)clen);
 
         bool ack_ok = false;
-        int tries = 0;
-        for (tries = 0; tries < s_cfg.max_retries; tries++) {
+        for (int tries = 0; tries < s_cfg.max_retries; tries++) {
             lora_send_packet(pkt, 6 + clen);
             lora_start_rx_continuous();
             int64_t wait_end = esp_timer_get_time() + 450000LL;
@@ -409,24 +682,25 @@ static void xfer_run_bench_tx(uint8_t dst_id, uint32_t total_bytes) {
     float rate = (ms > 0) ? ((float)total_bytes * 1000.0f / (float)ms) : 0.0f;
     bool all_ok = (ok_cnt == total_chunks);
 
-    s_last.valid      = true;
+    s_last.valid = true;
     snprintf(s_last.op, sizeof(s_last.op), "bench_tx");
-    s_last.bytes      = ok_cnt * csz > total_bytes ? total_bytes : ok_cnt * csz;
-    s_last.chunks     = ok_cnt;
-    s_last.retries    = retries_sum;
-    s_last.crc_err    = 0;
+    s_last.bytes = ok_cnt * csz > total_bytes ? total_bytes : ok_cnt * csz;
+    s_last.chunks = ok_cnt;
+    s_last.retries = retries_sum;
+    s_last.crc_err = 0;
     s_last.elapsed_ms = ms;
-    s_last.rate_bps   = rate;
-    s_last.avg_rssi   = ok_cnt ? (rssi_sum / (float)ok_cnt) : 0.0f;
-    s_last.avg_snr    = ok_cnt ? (snr_sum / (float)ok_cnt) : 0.0f;
-    s_last.crc32      = ~crc;
-    s_last.ok         = all_ok;
+    s_last.rate_bps = rate;
+    s_last.avg_rssi = ok_cnt ? (rssi_sum / (float)ok_cnt) : 0.0f;
+    s_last.avg_snr = ok_cnt ? (snr_sum / (float)ok_cnt) : 0.0f;
+    s_last.crc32 = ~crc;
+    s_last.ok = all_ok;
 
     printf("XFER_BENCH_TX_DONE ok=%s chunks=%lu/%lu bytes=%lu rate=%.1f B/s (%.2f kbit/s) ret=%lu rssi=%.1f snr=%+.1f crc32=0x%08lX ms=%lu\n",
            all_ok ? "1" : "0", (unsigned long)ok_cnt, (unsigned long)total_chunks,
            (unsigned long)total_bytes, rate, rate * 8.0f / 1000.0f,
            (unsigned long)retries_sum, s_last.avg_rssi, s_last.avg_snr,
            (unsigned long)(~crc), (unsigned long)ms);
+    if (!all_ok) xfer_dump_regs("BENCH_TX_FAIL");
     fflush(stdout);
     xfer_rf_exit(&sv);
 }
@@ -466,8 +740,7 @@ static void xfer_run_bench_rx(uint8_t prev_id, uint32_t total_bytes) {
         if (rl != 6 + clen || clen <= 0) continue;
         last_rx = esp_timer_get_time();
 
-        ack[1] = pkt[1];
-        ack[2] = pkt[2];
+        ack[1] = pkt[1]; ack[2] = pkt[2];
         esp_rom_delay_us(2000);
         lora_send_packet(ack, 5);
         lora_start_rx_continuous();
@@ -488,24 +761,25 @@ static void xfer_run_bench_rx(uint8_t prev_id, uint32_t total_bytes) {
     float rate = (ms > 0) ? ((float)rx_bytes * 1000.0f / (float)ms) : 0.0f;
     bool all_ok = (exp_seq == total_chunks && rx_bytes == total_bytes);
 
-    s_last.valid      = true;
+    s_last.valid = true;
     snprintf(s_last.op, sizeof(s_last.op), "bench_rx");
-    s_last.bytes      = rx_bytes;
-    s_last.chunks     = exp_seq;
-    s_last.retries    = dup_cnt;
-    s_last.crc_err    = crc_err;
+    s_last.bytes = rx_bytes;
+    s_last.chunks = exp_seq;
+    s_last.retries = dup_cnt;
+    s_last.crc_err = crc_err;
     s_last.elapsed_ms = ms;
-    s_last.rate_bps   = rate;
-    s_last.avg_rssi   = exp_seq ? (rssi_sum / (float)exp_seq) : 0.0f;
-    s_last.avg_snr    = exp_seq ? (snr_sum / (float)exp_seq) : 0.0f;
-    s_last.crc32      = ~crc;
-    s_last.ok         = all_ok;
+    s_last.rate_bps = rate;
+    s_last.avg_rssi = exp_seq ? (rssi_sum / (float)exp_seq) : 0.0f;
+    s_last.avg_snr = exp_seq ? (snr_sum / (float)exp_seq) : 0.0f;
+    s_last.crc32 = ~crc;
+    s_last.ok = all_ok;
 
     printf("XFER_BENCH_RX_DONE ok=%s chunks=%lu/%lu bytes=%lu rate=%.1f B/s (%.2f kbit/s) dup=%lu crc_err=%lu rssi=%.1f snr=%+.1f crc32=0x%08lX ms=%lu\n",
            all_ok ? "1" : "0", (unsigned long)exp_seq, (unsigned long)total_chunks,
            (unsigned long)rx_bytes, rate, rate * 8.0f / 1000.0f,
            (unsigned long)dup_cnt, (unsigned long)crc_err,
            s_last.avg_rssi, s_last.avg_snr, (unsigned long)(~crc), (unsigned long)ms);
+    if (!all_ok) xfer_dump_regs("BENCH_RX_FAIL");
     fflush(stdout);
     xfer_rf_exit(&sv);
 }
@@ -551,16 +825,25 @@ void lora_xfer_handle_cli(char *args) {
         return;
     }
 
-    if (strcmp(sub, "ping") == 0 && rest) {
-        unsigned dst = 0;
-        int cnt = 5;
+    if (strcmp(sub, "regs") == 0) {
+        xfer_dump_regs("LIVE");
+        return;
+    } else if (strcmp(sub, "diag") == 0) {
+        xfer_run_diag();
+        return;
+    } else if (strcmp(sub, "scan") == 0) {
+        unsigned long a = 432500UL, b = 435500UL, st = 100UL;
+        if (rest) sscanf(rest, "%lu %lu %lu", &a, &b, &st);
+        xfer_run_scan((uint32_t)a, (uint32_t)b, (uint32_t)st);
+        return;
+    } else if (strcmp(sub, "ping") == 0 && rest) {
+        unsigned dst = 0; int cnt = 5;
         if (sscanf(rest, "%u %d", &dst, &cnt) >= 1) {
             xfer_run_ping((uint8_t)dst, cnt);
             return;
         }
     } else if (strcmp(sub, "pong") == 0) {
-        unsigned src = 0;
-        int tmo = 30;
+        unsigned src = 0; int tmo = 30;
         if (rest) sscanf(rest, "%u %d", &src, &tmo);
         xfer_run_listen((uint8_t)src, tmo);
         return;
@@ -570,23 +853,24 @@ void lora_xfer_handle_cli(char *args) {
         xfer_run_listen(0, tmo);
         return;
     } else if (strcmp(sub, "text") == 0 && rest) {
-        unsigned dst = 0;
-        int off = 0;
+        unsigned dst = 0; int off = 0;
         if (sscanf(rest, "%u %n", &dst, &off) >= 1 && off > 0 && rest[off] != '\0') {
             xfer_run_text((uint8_t)dst, rest + off);
             return;
+        }
+    } else if (strcmp(sub, "bit") == 0 && rest) {
+        char mode[8] = {0};
+        unsigned id = 0; int pkts = 20, plen = 64;
+        if (sscanf(rest, "%7s %u %d %d", mode, &id, &pkts, &plen) >= 2) {
+            if (strcmp(mode, "tx") == 0) { xfer_run_bit_tx((uint8_t)id, pkts, plen); return; }
+            if (strcmp(mode, "rx") == 0) { xfer_run_bit_rx((uint8_t)id, pkts, plen); return; }
         }
     } else if (strcmp(sub, "bench") == 0 && rest) {
         char mode[8] = {0};
         unsigned id = 0, bytes = 3800;
         if (sscanf(rest, "%7s %u %u", mode, &id, &bytes) >= 2) {
-            if (strcmp(mode, "tx") == 0) {
-                xfer_run_bench_tx((uint8_t)id, bytes);
-                return;
-            } else if (strcmp(mode, "rx") == 0) {
-                xfer_run_bench_rx((uint8_t)id, bytes);
-                return;
-            }
+            if (strcmp(mode, "tx") == 0) { xfer_run_bench_tx((uint8_t)id, bytes); return; }
+            if (strcmp(mode, "rx") == 0) { xfer_run_bench_rx((uint8_t)id, bytes); return; }
         }
     }
 
