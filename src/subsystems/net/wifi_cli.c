@@ -1,4 +1,20 @@
 /*
+ * Copyright 2026 vsvs11
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
  * LoRaAutonomy — Lightweight Wi-Fi STA + Remote TCP CLI Console (port 2323)
  */
 #include "subsystems/net/wifi_cli.h"
@@ -42,12 +58,12 @@ static const char *TAG = "wifi_cli";
 /* Implemented in cli.c */
 extern void cli_execute_line(char *line);
 
-static bool         s_wifi_inited = false;
-static bool         s_wifi_up     = false;
-static bool         s_srv_running = false;
-static bool         s_ota_running = false;
-static char         s_ip_str[20]  = "0.0.0.0";
-static int          s_listen_fd   = -1;
+static volatile bool s_wifi_inited = false;
+static volatile bool s_wifi_up     = false;
+static volatile bool s_srv_running = false;
+static volatile bool s_ota_running = false;
+static char          s_ip_str[20]  = "0.0.0.0";
+static volatile int  s_listen_fd   = -1;
 
 static void wifi_event_handler(void *arg, esp_event_base_t base,
                                int32_t id, void *data) {
@@ -56,7 +72,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_wifi_up = false;
-        strcpy(s_ip_str, "0.0.0.0");
+        snprintf(s_ip_str, sizeof(s_ip_str), "0.0.0.0");
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
@@ -102,6 +118,10 @@ static void wifi_tcp_server_task(void *pv) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
+        struct timeval tv = { .tv_sec = 60, .tv_usec = 0 };
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        int ka = 1;
+        setsockopt(cfd, SOL_SOCKET, SO_KEEPALIVE, &ka, sizeof(ka));
         const char *banner = "\r\n[LoRaAutonomy Remote CLI] Connected. Output mirrored on UART; type 'quit' to close.\r\nlora> ";
         send(cfd, banner, strlen(banner), 0);
 
@@ -204,7 +224,7 @@ static void wifi_ota_server_task(void *pv) {
         if (cl) content_len = strtol(cl + 15, NULL, 10);
 
         const esp_partition_t *update_part = esp_ota_get_next_update_partition(NULL);
-        if (!update_part || content_len <= 0 || (uint32_t)content_len > update_part->size) {
+        if (!update_part || content_len <= 0 || (uint64_t)content_len > (uint64_t)update_part->size) {
             const char *resp = "HTTP/1.1 500 OTA Partition Error\r\nConnection: close\r\n\r\nNo dual-OTA slot or image too big\n";
             send(cfd, resp, strlen(resp), 0);
             close(cfd);
@@ -352,7 +372,7 @@ void wifi_cli_handle_cli(char *args) {
             esp_wifi_disconnect();
             esp_wifi_stop();
             s_wifi_up = false;
-            strcpy(s_ip_str, "0.0.0.0");
+            snprintf(s_ip_str, sizeof(s_ip_str), "0.0.0.0");
             printf("Wi-Fi stopped.\r\n");
         }
     } else {

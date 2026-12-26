@@ -1,4 +1,20 @@
 /*
+ * Copyright 2026 vsvs11
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
  * LoRaAutonomy — Over-the-Air Firmware Update over 433 MHz LoRa (LoRaOTA)
  *
  * Wire protocol (over SX127x LoRa FIFO, 433 MHz):
@@ -22,6 +38,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -100,7 +117,6 @@ static void ota_run_tx(unsigned total_bytes, int pwr, int bw) {
     esp_log_level_set("*", ESP_LOG_NONE);
 
     tdma_set_rf_suspend(true);
-    vTaskDelay(pdMS_TO_TICKS(120));
     lora_idle();
     lora_reg_write(0x1D, mc1);
     lora_reg_write(0x1E, 0x74);
@@ -157,7 +173,7 @@ static void ota_run_tx(unsigned total_bytes, int pwr, int bw) {
                     ack_ok = 1;
                     break;
                 }
-                vTaskDelay(pdMS_TO_TICKS(1));
+                vTaskDelay(1);
             }
             if (ack_ok) break;
             retries_sum++;
@@ -216,7 +232,6 @@ static void ota_run_rx(unsigned total_bytes, int pwr, int bw, bool check_crc32, 
     esp_log_level_set("*", ESP_LOG_NONE);
 
     tdma_set_rf_suspend(true);
-    vTaskDelay(pdMS_TO_TICKS(120));
     lora_idle();
     lora_reg_write(0x1D, mc1);
     lora_reg_write(0x1E, 0x74);
@@ -245,7 +260,7 @@ static void ota_run_rx(unsigned total_bytes, int pwr, int bw, bool check_crc32, 
             continue;
         }
         if (rl == 0) {
-            vTaskDelay(pdMS_TO_TICKS(1));
+            vTaskDelay(1);
             continue;
         }
         if (rl < (int)OTA_HDR_LEN || pkt[0] != OTA_MAGIC_DATA) continue;
@@ -263,6 +278,7 @@ static void ota_run_rx(unsigned total_bytes, int pwr, int bw, bool check_crc32, 
         if (rx_ccrc != calc_ccrc) {
             crc_err++;
             ack[3] = 1U;
+            esp_rom_delay_us(2000);
             lora_send_packet(ack, 4);
             lora_start_rx_continuous();
             continue;
@@ -273,6 +289,7 @@ static void ota_run_rx(unsigned total_bytes, int pwr, int bw, bool check_crc32, 
             if (err != ESP_OK) {
                 flash_ok = false;
                 ack[3] = 2U;
+                esp_rom_delay_us(2000);
                 lora_send_packet(ack, 4);
                 break;
             }
@@ -280,6 +297,7 @@ static void ota_run_rx(unsigned total_bytes, int pwr, int bw, bool check_crc32, 
             rx_bytes += (unsigned)clen;
             expected_seq++;
             ack[3] = 0U;
+            esp_rom_delay_us(2000);
             lora_send_packet(ack, 4);
             lora_start_rx_continuous();
             if ((expected_seq % 50U) == 0U || expected_seq == total_chunks) {
@@ -289,6 +307,7 @@ static void ota_run_rx(unsigned total_bytes, int pwr, int bw, bool check_crc32, 
         } else if (seq < expected_seq) {
             dup_cnt++;
             ack[3] = 0U;
+            esp_rom_delay_us(2000);
             lora_send_packet(ack, 4);
             lora_start_rx_continuous();
         }

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "esp_rom_sys.h"
 #include "subsystems/core/cli.h"
 #include "subsystems/core/diag.h"
 #include "subsystems/core/watchdog.h"
@@ -533,7 +534,6 @@ void cli_execute_line(char *line) {
         esp_log_level_set("*", ESP_LOG_NONE);
 
         tdma_set_rf_suspend(true);
-        vTaskDelay(pdMS_TO_TICKS(120));
         lora_idle();
         lora_reg_write(0x1D, mc1);
         lora_reg_write(0x1E, 0x74);
@@ -582,7 +582,7 @@ void cli_execute_line(char *line) {
                             ack_ok = 1;
                             break;
                         }
-                        vTaskDelay(pdMS_TO_TICKS(1));
+                        vTaskDelay(1);
                     }
                     if (ack_ok) break;
                     total_retries++;
@@ -617,7 +617,7 @@ void cli_execute_line(char *line) {
                     continue;
                 }
                 if (rl == 0) {
-                    vTaskDelay(pdMS_TO_TICKS(1));
+                    vTaskDelay(1);
                     continue;
                 }
                 if (rl < 5 || pkt[0] != 0xB5U) continue;
@@ -664,6 +664,275 @@ void cli_execute_line(char *line) {
             fflush(stdout);
         }
 
+        lora_idle();
+        lora_reg_write(0x1D, saved_mc1);
+        lora_reg_write(0x1E, saved_mc2);
+        lora_reg_write(0x21, saved_pre);
+        lora_set_tx_power(saved_pwr);
+        tdma_set_rf_suspend(false);
+        esp_log_level_set("*", ESP_LOG_INFO);
+    } else if (strcmp(line, "mhop") == 0) {
+        if (!lora_is_initialized() || args == NULL) {
+            printf("Usage: mhop tx <bytes> <next> [pwr=10] | mhop relay <bytes> <prev> <next> [pwr=10] | mhop rx <bytes> <prev> [pwr=10]\r\n");
+            return;
+        }
+        char mode[10] = {0};
+        unsigned total_bytes = 0, a1 = 0, a2 = 0;
+        int pwr = 10;
+        int np = sscanf(args, "%9s %u %u %u %d", mode, &total_bytes, &a1, &a2, &pwr);
+        int is_tx    = (strcmp(mode, "tx") == 0 && np >= 3);
+        int is_relay = (strcmp(mode, "relay") == 0 && np >= 4);
+        int is_rx    = (strcmp(mode, "rx") == 0 && np >= 3);
+        if (!is_tx && !is_relay && !is_rx) {
+            printf("Usage: mhop tx <bytes> <next> [pwr=10] | mhop relay <bytes> <prev> <next> [pwr=10] | mhop rx <bytes> <prev> [pwr=10]\r\n");
+            return;
+        }
+        if (is_tx) {
+            if (np >= 4) pwr = (int)a2;
+        } else if (is_rx) {
+            if (np >= 4) pwr = (int)a2;
+        }
+        if (pwr < 2) pwr = 2;
+        if (pwr > 17) pwr = 17;
+
+        mesh_status_t ms = {0};
+        mesh_get_status(&ms);
+        uint8_t my_id = ms.node_id;
+
+        const int CHUNK_MAX = 190;
+        unsigned total_chunks = (total_bytes + CHUNK_MAX - 1U) / CHUNK_MAX;
+        /* Save current SX127x RF state including frequency registers 0x06..0x08 */
+        uint8_t saved_f0  = (uint8_t)lora_reg_read(0x06);
+        uint8_t saved_f1  = (uint8_t)lora_reg_read(0x07);
+        uint8_t saved_f2  = (uint8_t)lora_reg_read(0x08);
+        uint8_t saved_mc1 = (uint8_t)lora_reg_read(0x1D);
+        uint8_t saved_mc2 = (uint8_t)lora_reg_read(0x1E);
+        uint8_t saved_pre = (uint8_t)lora_reg_read(0x21);
+        int saved_pwr = lora_get_tx_power();
+
+        /* Dedicated multi-hop frequency: 433.800 MHz (avoids 433.0 / 433.125 MHz mesh) */
+        const uint32_t frf = (uint32_t)((433800000ULL << 19) / 32000000ULL);
+        esp_log_level_set("*", ESP_LOG_NONE);
+        tdma_set_rf_suspend(true);
+        lora_sleep();
+        lora_reg_write(0x06, (uint8_t)((frf >> 16) & 0xFFU));
+        lora_reg_write(0x07, (uint8_t)((frf >> 8) & 0xFFU));
+        lora_reg_write(0x08, (uint8_t)(frf & 0xFFU));
+        lora_idle();
+        lora_reg_write(0x1D, 0x92U); /* BW500, CR4/5 */
+        lora_reg_write(0x1E, 0x74U); /* SF7, CRC ON */
+        lora_reg_write(0x21, 0x06U); /* Preamble 6 */
+        lora_set_tx_power(pwr);
+
+        if (is_tx) {
+            uint8_t next_id = (uint8_t)a1;
+            printf("MHOP_TX_READY id=%u next=%u chunks=%u bytes=%u pwr=%d freq=433.800\n",
+                   my_id, next_id, total_chunks, total_bytes, pwr);
+            fflush(stdout);
+            int64_t t_start = esp_timer_get_time();
+            unsigned ok_cnt = 0, fail_cnt = 0, total_retries = 0;
+            uint8_t pkt[200];
+            uint8_t ack[16];
+            for (unsigned seq = 0; seq < total_chunks; seq++) {
+                unsigned rem = total_bytes - seq * CHUNK_MAX;
+                int clen = (rem > (unsigned)CHUNK_MAX) ? CHUNK_MAX : (int)rem;
+                int need_hex = clen * 2;
+                static char rxhex[400];
+                int hpos = 0;
+                int64_t u_deadline = esp_timer_get_time() + 10000000LL;
+                while (hpos < need_hex && esp_timer_get_time() < u_deadline) {
+                    uint8_t b = 0;
+                    int r = uart_read_bytes(CLI_UART_PORT, &b, 1, pdMS_TO_TICKS(50));
+                    if (r <= 0) continue;
+                    if ((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) {
+                        rxhex[hpos++] = (char)b;
+                    }
+                }
+                if (hpos != need_hex) {
+                    printf("MHOP_TX_ERR uart_hex_timeout seq=%u got=%d/%d\n", seq, hpos, need_hex);
+                    fflush(stdout);
+                    fail_cnt++;
+                    break;
+                }
+                for (int i = 0; i < clen; i++) {
+                    char c1 = rxhex[i * 2], c2 = rxhex[i * 2 + 1];
+                    uint8_t v1 = (uint8_t)((c1 <= '9') ? (c1 - '0') : ((c1 | 0x20) - 'a' + 10));
+                    uint8_t v2 = (uint8_t)((c2 <= '9') ? (c2 - '0') : ((c2 | 0x20) - 'a' + 10));
+                    pkt[6 + i] = (uint8_t)((v1 << 4) | v2);
+                }
+                pkt[0] = 0xB7U;
+                pkt[1] = (uint8_t)(seq & 0xFFU);
+                pkt[2] = (uint8_t)((seq >> 8) & 0xFFU);
+                pkt[3] = (uint8_t)clen;
+                pkt[4] = my_id;
+                pkt[5] = next_id;
+
+                int64_t t0 = esp_timer_get_time();
+                int ack_ok = 0, tries = 0, ack_rssi = 0, ack_snr_q10 = 0;
+                for (tries = 0; tries < 8; tries++) {
+                    lora_send_packet(pkt, 6 + clen);
+                    lora_start_rx_continuous();
+                    int64_t wait_end = esp_timer_get_time() + 650000LL;
+                    while (esp_timer_get_time() < wait_end) {
+                        int rl = lora_receive_packet(ack, sizeof(ack));
+                        if (rl == 5 && ack[0] == 0xADU &&
+                            ack[1] == pkt[1] && ack[2] == pkt[2] &&
+                            ack[3] == next_id && ack[4] == my_id) {
+                            ack_rssi = lora_packet_rssi();
+                            ack_snr_q10 = (int)(lora_packet_snr() * 10.0f);
+                            ack_ok = 1;
+                            break;
+                        }
+                        vTaskDelay(1);
+                    }
+                    if (ack_ok) break;
+                    total_retries++;
+                }
+                int dt_ms = (int)((esp_timer_get_time() - t0) / 1000LL);
+                if (ack_ok) ok_cnt++;
+                else fail_cnt++;
+                printf("MX %u %d %d %d %d %d\n", seq, clen, tries, ack_rssi, ack_snr_q10, dt_ms);
+                fflush(stdout);
+                if (!ack_ok) break;
+            }
+            int tot_ms = (int)((esp_timer_get_time() - t_start) / 1000LL);
+            printf("MHOP_TX_DONE ok=%u fail=%u retries=%u ms=%d\n", ok_cnt, fail_cnt, total_retries, tot_ms);
+            fflush(stdout);
+        } else if (is_relay) {
+            uint8_t prev_id = (uint8_t)a1;
+            uint8_t next_id = (uint8_t)a2;
+            printf("MHOP_RELAY_READY id=%u prev=%u next=%u chunks=%u bytes=%u pwr=%d freq=433.800\n",
+                   my_id, prev_id, next_id, total_chunks, total_bytes, pwr);
+            fflush(stdout);
+            lora_start_rx_continuous();
+            uint8_t pkt[255];
+            uint8_t ack_up[5] = {0xADU, 0, 0, my_id, prev_id};
+            uint8_t ack_dn[16];
+            unsigned fwd_cnt = 0, dup_cnt = 0, crc_err = 0, fwd_retries = 0;
+            int last_seq_ok = -1;
+            int64_t last_rx = esp_timer_get_time();
+            int64_t t_start = last_rx;
+            while (fwd_cnt < total_chunks) {
+                if ((esp_timer_get_time() - last_rx) > 35000000LL) break;
+                int rl = lora_receive_packet(pkt, sizeof(pkt));
+                if (rl < 0) { crc_err++; last_rx = esp_timer_get_time(); continue; }
+                if (rl == 0) { vTaskDelay(1); continue; }
+                if (rl < 6 || pkt[0] != 0xB7U) continue;
+                if (pkt[4] != prev_id || pkt[5] != my_id) continue;
+                unsigned seq = (unsigned)pkt[1] | ((unsigned)pkt[2] << 8);
+                int clen = pkt[3];
+                if (rl != 6 + clen || clen <= 0 || clen > CHUNK_MAX) continue;
+                last_rx = esp_timer_get_time();
+
+                if ((int)seq == last_seq_ok) {
+                    /* Already forwarded downstream; just re-ACK upstream */
+                    dup_cnt++;
+                    ack_up[1] = pkt[1]; ack_up[2] = pkt[2];
+                    lora_send_packet(ack_up, 5);
+                    lora_start_rx_continuous();
+                    continue;
+                }
+
+                /* Forward downstream to next_id and wait for downstream ACK */
+                pkt[4] = my_id;
+                pkt[5] = next_id;
+                int dn_ok = 0;
+                for (int tries = 0; tries < 5; tries++) {
+                    lora_send_packet(pkt, 6 + clen);
+                    lora_start_rx_continuous();
+                    int64_t wait_end = esp_timer_get_time() + 420000LL;
+                    while (esp_timer_get_time() < wait_end) {
+                        int al = lora_receive_packet(ack_dn, sizeof(ack_dn));
+                        if (al == 5 && ack_dn[0] == 0xADU &&
+                            ack_dn[1] == pkt[1] && ack_dn[2] == pkt[2] &&
+                            ack_dn[3] == next_id && ack_dn[4] == my_id) {
+                            dn_ok = 1;
+                            break;
+                        }
+                        vTaskDelay(1);
+                    }
+                    if (dn_ok) break;
+                    fwd_retries++;
+                }
+                if (dn_ok) {
+                    last_seq_ok = (int)seq;
+                    fwd_cnt++;
+                    ack_up[1] = pkt[1]; ack_up[2] = pkt[2];
+                    esp_rom_delay_us(2000);
+                    lora_send_packet(ack_up, 5);
+                }
+                lora_start_rx_continuous();
+            }
+            int tot_ms = (int)((esp_timer_get_time() - t_start) / 1000LL);
+            printf("MHOP_RELAY_DONE id=%u fwd=%u dup=%u crc=%u retries=%u ms=%d\n",
+                   my_id, fwd_cnt, dup_cnt, crc_err, fwd_retries, tot_ms);
+            fflush(stdout);
+        } else {
+            uint8_t prev_id = (uint8_t)a1;
+            printf("MHOP_RX_READY id=%u prev=%u chunks=%u bytes=%u pwr=%d freq=433.800\n",
+                   my_id, prev_id, total_chunks, total_bytes, pwr);
+            fflush(stdout);
+            lora_start_rx_continuous();
+            uint8_t pkt[255];
+            uint8_t ack[5] = {0xADU, 0, 0, my_id, prev_id};
+            unsigned expected_seq = 0, rx_bytes = 0, crc_err = 0, dup_cnt = 0;
+            int64_t last_rx = esp_timer_get_time();
+            int64_t t_start = last_rx;
+            static const char hex[] = "0123456789abcdef";
+            char hexbuf[390];
+            while (expected_seq < total_chunks) {
+                if ((esp_timer_get_time() - last_rx) > 35000000LL) break;
+                int rl = lora_receive_packet(pkt, sizeof(pkt));
+                if (rl < 0) { crc_err++; last_rx = esp_timer_get_time(); continue; }
+                if (rl == 0) { vTaskDelay(1); continue; }
+                if (rl < 6 || pkt[0] != 0xB7U) continue;
+                if (pkt[4] != prev_id || pkt[5] != my_id) continue;
+                unsigned seq = (unsigned)pkt[1] | ((unsigned)pkt[2] << 8);
+                int clen = pkt[3];
+                if (rl != 6 + clen || clen <= 0 || clen > CHUNK_MAX) continue;
+                int rssi = lora_packet_rssi();
+                int snr_q10 = (int)(lora_packet_snr() * 10.0f);
+                last_rx = esp_timer_get_time();
+                ack[1] = pkt[1]; ack[2] = pkt[2];
+                esp_rom_delay_us(2000);
+                lora_send_packet(ack, 5);
+                lora_start_rx_continuous();
+                if (seq == expected_seq) {
+                    uint8_t ucrc = 0;
+                    for (int i = 0; i < clen; i++) {
+                        uint8_t b = pkt[6 + i];
+                        ucrc ^= b;
+                        for (int k = 0; k < 8; k++) {
+                            ucrc = (ucrc & 0x80U) ? (uint8_t)((ucrc << 1) ^ 0x07U) : (uint8_t)(ucrc << 1);
+                        }
+                        hexbuf[i * 2]     = hex[(b >> 4) & 0x0F];
+                        hexbuf[i * 2 + 1] = hex[b & 0x0F];
+                    }
+                    hexbuf[clen * 2] = '\0';
+                    for (int u_try = 0; u_try < 20; u_try++) {
+                        uart_flush_input(CLI_UART_PORT);
+                        printf("B%04x:%02x:%02x:%d:%d:%s\n", seq, clen, ucrc, rssi, snr_q10, hexbuf);
+                        fflush(stdout);
+                        uint8_t uack = 0;
+                        int ur = uart_read_bytes(CLI_UART_PORT, &uack, 1, pdMS_TO_TICKS(250));
+                        if (ur == 1 && uack == 'K') break;
+                    }
+                    rx_bytes += (unsigned)clen;
+                    expected_seq++;
+                } else if (seq < expected_seq) {
+                    dup_cnt++;
+                }
+            }
+            int tot_ms = (int)((esp_timer_get_time() - t_start) / 1000LL);
+            printf("MHOP_RX_DONE bytes=%u chunks=%u crc=%u dup=%u ms=%d\n",
+                   rx_bytes, expected_seq, crc_err, dup_cnt, tot_ms);
+            fflush(stdout);
+        }
+
+        lora_sleep();
+        lora_reg_write(0x06, saved_f0);
+        lora_reg_write(0x07, saved_f1);
+        lora_reg_write(0x08, saved_f2);
         lora_idle();
         lora_reg_write(0x1D, saved_mc1);
         lora_reg_write(0x1E, saved_mc2);

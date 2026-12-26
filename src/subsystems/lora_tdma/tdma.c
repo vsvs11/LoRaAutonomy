@@ -71,6 +71,13 @@ void tdma_set_rf_suspend(bool suspend) {
     s_rf_suspend_req = suspend;
     if (s_tdma_task_hdl != NULL) {
         xTaskNotify(s_tdma_task_hdl, EVT_RF_CTRL, eSetBits);
+        if (xTaskGetCurrentTaskHandle() != s_tdma_task_hdl) {
+            int wait_ms = 0;
+            while (s_rf_suspended != suspend && wait_ms < 1000) {
+                vTaskDelay(1);
+                wait_ms += 10;
+            }
+        }
     }
 }
 

@@ -658,7 +658,7 @@ int atgm_receive_line(char *buf, int max_size) {
     uint8_t ch = 0;
     bool started = false;
     while (idx < (max_size - 1)) {
-        int r = uart_read_bytes(ATGM_UART_PORT, &ch, 1, pdMS_TO_TICKS(5));
+        int r = uart_read_bytes(ATGM_UART_PORT, &ch, 1, 1);
         if (r <= 0) break;
         if (!started) {
             if (ch == '$') { started = true; buf[idx++] = (char)ch; }

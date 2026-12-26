@@ -285,11 +285,19 @@ int lora_send_packet(const uint8_t *buf, int size) {
     lora_reg_write(REG_PAYLOAD_LENGTH, size);
     lora_reg_write(REG_OP_MODE, MODE_LONG_RANGE_MODE | MODE_TX);
 
-    int elapsed_ms = 0;
+    int elapsed_us = 0;
+    int yield_acc_us = 0;
     while ((lora_reg_read(REG_IRQ_FLAGS) & IRQ_TX_DONE_MASK) == 0) {
-        vTaskDelay(pdMS_TO_TICKS(2));
-        elapsed_ms += 2;
-        if (elapsed_ms >= TX_TIMEOUT_MS) {
+        if (yield_acc_us >= 20000) {
+            vTaskDelay(1);
+            elapsed_us += 10000;
+            yield_acc_us = 0;
+        } else {
+            esp_rom_delay_us(200);
+            elapsed_us += 200;
+            yield_acc_us += 200;
+        }
+        if (elapsed_us >= (TX_TIMEOUT_MS * 1000)) {
             ESP_LOGE(TAG, "TX timeout");
             lora_idle();
             lora_reg_write(REG_IRQ_FLAGS, 0xFF);
