@@ -23,6 +23,8 @@
 #include "drivers/sx127x.h"
 #include "dingrid/dg_crypto.h"
 #include "dingrid/dg_compress.h"
+#include "laos/vfs.h"
+#include "laos/bash.h"
 #include "kernel.h"
 #include "config.h"
 
@@ -224,15 +226,51 @@ static void os_cmd_crypto_selftest(void) {
            (long long)dt_comp);
 }
 
+static bool s_laos_v2_ready = false;
+
+static void ensure_laos_v2(void) {
+    if (!s_laos_v2_ready) {
+        vfs_v2_init();
+        bash_init();
+        s_laos_v2_ready = true;
+    }
+}
+
+static void os_cmd_bash(const char *args) {
+    ensure_laos_v2();
+    if (!args || !args[0]) {
+        printf("LAOS Bash 2.0 (zero-heap, POSIX-compatible, 26 GNU utils + lcc/lrun)\r\n");
+        printf("Usage: bash <script or cmdline>  (e.g. bash for i in 1 2 3; do echo $i; done)\r\n");
+        return;
+    }
+    const char *cmd = args;
+    if (strncmp(cmd, "-c ", 3) == 0) cmd += 3;
+    g_k.stdout_cap_len = 0;
+    g_k.stdout_capture[0] = '\0';
+    int rc = bash_exec(cmd);
+    if (g_k.stdout_cap_len > 0) {
+        for (size_t i = 0; i < g_k.stdout_cap_len; i++) {
+            if (g_k.stdout_capture[i] == '\n') putchar('\r');
+            putchar(g_k.stdout_capture[i]);
+        }
+        fflush(stdout);
+    }
+    if (rc != 0) printf("[exit %d]\r\n", rc);
+}
+
 void os_shell_print_help(void) {
-    printf("\r\n--- OS Shell (GNU/Linux style + Ring 0/1/3) ---\r\n");
+    printf("\r\n--- OS Shell (GNU/Linux style + Ring 0/1/3 + LAOS Bash 2.0) ---\r\n");
+    printf("  bash <cmd|script> | sh <cmd>  (full Bash: | > >> if/for/while/case $((..)) $(..) lcc/lrun)\r\n");
     printf("  uname [-a] | uptime | free | df | date | clear | echo <msg>\r\n");
     printf("  ls [path]  | cat /proc/<version|uptime|meminfo|mesh|radio|ring|dmesg>\r\n");
     printf("  id | whoami | su <0|1|3> | env | export K=V | dmesg | crypto\r\n");
 }
 
 bool os_shell_dispatch(const char *cmd, char *args) {
-    if (strcmp(cmd, "uname") == 0) {
+    if (strcmp(cmd, "bash") == 0 || strcmp(cmd, "sh") == 0) {
+        os_cmd_bash(args);
+        return true;
+    } else if (strcmp(cmd, "uname") == 0) {
         os_cmd_uname(args);
         return true;
     } else if (strcmp(cmd, "uptime") == 0) {
