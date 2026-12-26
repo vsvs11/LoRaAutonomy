@@ -997,7 +997,7 @@ void cli_task(void *pvParameters) {
     size_t pos = 0;
 
     vTaskDelay(pdMS_TO_TICKS(300));
-    xTaskCreate(rcmd_exec_task, "rcmd", 6144, NULL, 4, NULL);
+    xTaskCreate(rcmd_exec_task, "rcmd", 16384, NULL, 4, NULL);
     printf("\r\n[CLI] Interactive UART terminal ready. Type 'help' or 'log 2' to reduce log noise.\r\n");
     printf("lora> ");
     fflush(stdout);

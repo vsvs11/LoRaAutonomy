@@ -132,7 +132,7 @@
     /* Interactive UART CLI terminal */
     #define CLI_UART_PORT           UART_NUM_0
     #define CLI_LINE_MAX            160
-    #define CLI_TASK_STACK          6144
+    #define CLI_TASK_STACK          16384
 
 #elif defined(LILYGO_T3_V1_6_1)
 
@@ -329,7 +329,7 @@
 
     #define CLI_UART_PORT           UART_NUM_0
     #define CLI_LINE_MAX            160
-    #define CLI_TASK_STACK          6144
+    #define CLI_TASK_STACK          16384
     #define WIFI_AUTOSTART          1
 
 #elif defined(ESP32C6_SX1278_DIY)
@@ -423,7 +423,7 @@
 
     #define CLI_UART_PORT           UART_NUM_0
     #define CLI_LINE_MAX            160
-    #define CLI_TASK_STACK          6144
+    #define CLI_TASK_STACK          16384
     #define WIFI_AUTOSTART          1
 
 #else
