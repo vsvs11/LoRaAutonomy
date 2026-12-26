@@ -100,7 +100,7 @@ static void wifi_tcp_server_task(void *pv) {
     }
     int yes = 1;
     setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(lfd, 1) != 0) {
+    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(lfd, 4) != 0) {
         ESP_LOGE(TAG, "bind/listen failed on :%d", WIFI_CLI_PORT);
         close(lfd);
         s_srv_running = false;
@@ -118,7 +118,7 @@ static void wifi_tcp_server_task(void *pv) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
-        struct timeval tv = { .tv_sec = 60, .tv_usec = 0 };
+        struct timeval tv = { .tv_sec = 20, .tv_usec = 0 };
         setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         int ka = 1;
         setsockopt(cfd, SOL_SOCKET, SO_KEEPALIVE, &ka, sizeof(ka));
@@ -327,12 +327,14 @@ static void wifi_cli_start(void) {
         esp_wifi_set_mode(WIFI_MODE_STA);
         esp_wifi_set_config(WIFI_IF_STA, &wcfg);
         esp_wifi_start();
+        /* Disable modem sleep to prevent idle disconnects on APs during long sessions */
+        esp_wifi_set_ps(WIFI_PS_NONE);
         /* Cap TX power (~13 dBm) to prevent 3.3V brownout on boards sharing LDO with SX1278 */
         esp_wifi_set_max_tx_power(52);
         s_wifi_inited = true;
     }
     if (!s_srv_running) {
-        xTaskCreate(wifi_tcp_server_task, "wifi_cli", 4096, NULL, 3, NULL);
+        xTaskCreate(wifi_tcp_server_task, "wifi_cli", 24576, NULL, 3, NULL);
     }
     if (!s_ota_running) {
         xTaskCreate(wifi_ota_server_task, "wifi_ota", 6144, NULL, 3, NULL);
