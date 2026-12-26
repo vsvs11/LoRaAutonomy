@@ -207,6 +207,69 @@ static void test_gnu_flags(void) {
     printf("[PASS] GNU flags: echo(-n -e), cat(-n -E), wc(-l -w -c), head(-c), tail(-n), grep(-i -n -c -v), ls(-F), find(-type -name) OK\n");
 }
 
+static void test_bash(void) {
+    vfs_v2_init();
+
+    /* 1. Variables, quotes, ${VAR:-def}, ${#VAR}, $((expr)), $(cmd) */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("X=40; Y=2; echo \"$X+$Y=$((X + Y))\" '${X}' ${MISSING:-fallback} ${#MISSING}") == 0);
+    assert(strcmp(g_k.stdout_capture, "40+2=42 ${X} fallback 0\n") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("echo \"UP=$(echo lora | upper)\"") == 0);
+    assert(strcmp(g_k.stdout_capture, "UP=LORA\n") == 0);
+
+    /* 2. && / || / $? / here-string <<< */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("false && echo NO || echo YES") == 0);
+    assert(strcmp(g_k.stdout_capture, "YES\n") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("upper <<< hello_here") == 0);
+    assert(strcmp(g_k.stdout_capture, "HELLO_HERE\n") == 0);
+
+    /* 3. cd / pwd / alias / type / [ test ] */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("cd /tmp && pwd") == 0);
+    assert(strcmp(g_k.stdout_capture, "/tmp\n") == 0);
+    assert(laos_v2_shell_exec("cd /") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("alias hi='echo HI_ALIAS'; hi; unalias hi") == 0);
+    assert(strcmp(g_k.stdout_capture, "HI_ALIAS\n") == 0);
+
+    /* 4. if / elif / else / fi */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("N=5; if [ $N -gt 10 ]; then echo BIG; elif [ $N -eq 5 ]; then echo FIVE; else echo OTHER; fi") == 0);
+    assert(strcmp(g_k.stdout_capture, "FIVE\n") == 0);
+
+    /* 5. for / while / break / case */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("for i in 1 2 3; do echo -n \"$i,\"; done; echo end") == 0);
+    assert(strcmp(g_k.stdout_capture, "1,2,3,end\n") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("k=0; sum=0; while [ $k -lt 5 ]; do k=$((k + 1)); sum=$((sum + k)); done; echo $sum") == 0);
+    assert(strcmp(g_k.stdout_capture, "15\n") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("case lora_v2 in foo*) echo F;; lora*) echo MATCH;; *) echo D;; esac") == 0);
+    assert(strcmp(g_k.stdout_capture, "MATCH\n") == 0);
+
+    /* 6. Functions with $1, $#, return N */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("greet() { echo \"hi $1 ($#)\"; return 7; }; greet world; echo rc=$?") == 0);
+    assert(strcmp(g_k.stdout_capture, "hi world (1)\nrc=7\n") == 0);
+
+    /* 7. Execute a multi-line bash script from VFS */
+    assert(laos_v2_shell_exec("echo -e '#!/bin/bash\\nA=3\\necho script:$1:$((A*4))' > /tmp/s.sh") == 0);
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("bash /tmp/s.sh ok") == 0);
+    assert(strcmp(g_k.stdout_capture, "script:ok:12\n") == 0);
+
+    printf("[PASS] Full LAOS Bash: vars, $((arith)), $(cmd), &&/||, <<<, cd/pwd, alias, if/elif/else, for, while, case, funcs, scripts OK\n");
+}
+
 int main(void) {
     printf("=== LAOS v2.0 POSIX Architecture Verification (Zero else-if dispatch!) ===\n");
     test_syscalls_and_errno();
@@ -215,6 +278,7 @@ int main(void) {
     test_real_pipelines_and_redirection();
     test_gnu_coreutils_and_lcc_compiler();
     test_gnu_flags();
+    test_bash();
     printf("ALL LAOS v2.0 POSIX TESTS PASSED.\n");
     return 0;
 }

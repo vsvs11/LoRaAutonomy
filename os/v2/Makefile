@@ -6,7 +6,8 @@ CC     := gcc
 CFLAGS := -std=c99 -O2 -Wall -Wextra -Werror -Iinclude -I../lang -Ibin/utils
 
 UTIL_SRCS := $(wildcard bin/utils/*.c)
-SRCS      := kernel/vfs.c kernel/syscall.c bin/shell.c bin/lcc.c ../lang/laos_vm.c $(UTIL_SRCS)
+BASH_SRCS := $(wildcard bin/bash/*.c)
+SRCS      := kernel/vfs.c kernel/syscall.c bin/shell.c bin/lcc.c ../lang/laos_vm.c $(BASH_SRCS) $(UTIL_SRCS)
 OBJS      := $(SRCS:.c=.o)
 
 .PHONY: all test check-heap clean

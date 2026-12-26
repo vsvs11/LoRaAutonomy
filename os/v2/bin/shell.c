@@ -17,12 +17,12 @@
 #include "laos/syscall.h"
 #include "laos/errno.h"
 #include "laos/vfs.h"
+#include "laos/bash.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef int (*laos_main_fn)(int argc, char **argv);
 typedef struct {
     const char  *name;
     laos_main_fn main;
@@ -113,131 +113,27 @@ static const laos_prog_t g_bin[] = {
     { "hexdump", prog_hexdump },
     { "lcc",     prog_lcc     },
     { "lrun",    prog_lrun    },
+    { "bash",    prog_bash    },
     { NULL,      NULL         }
 };
 
-static laos_main_fn resolve_bin(const char *name) {
+laos_main_fn laos_resolve_bin(const char *name) {
+    if (!name) return NULL;
     for (size_t i = 0; g_bin[i].name != NULL; i++) {
         if (strcmp(g_bin[i].name, name) == 0) return g_bin[i].main;
     }
     return NULL;
 }
 
-static int tokenize(char *line, char **toks, int max_toks) {
+int laos_list_bins(const char **out, int max_n) {
     int n = 0;
-    char *p = line;
-    while (*p && n < max_toks) {
-        while (*p && isspace((unsigned char)*p)) p++;
-        if (!*p) break;
-        if (*p == '|') { toks[n++] = "|"; p++; continue; }
-        if (*p == '>' && *(p + 1) == '>') { toks[n++] = ">>"; p += 2; continue; }
-        if (*p == '>') { toks[n++] = ">"; p++; continue; }
-        if (*p == '"' || *p == '\'') {
-            char q = *p++;
-            toks[n++] = p;
-            while (*p && *p != q) p++;
-            if (*p == q) *p++ = '\0';
-        } else {
-            toks[n++] = p;
-            while (*p && !isspace((unsigned char)*p) && *p != '|' && *p != '>') p++;
-            if (*p == '|') { *p++ = '\0'; if (n < max_toks) toks[n++] = "|"; }
-            else if (*p == '>') {
-                int app = (*(p + 1) == '>');
-                *p++ = '\0';
-                if (app) p++;
-                if (n < max_toks) toks[n++] = app ? ">>" : ">";
-            } else if (*p) { *p++ = '\0'; }
-        }
+    for (size_t i = 0; g_bin[i].name != NULL && n < max_n; i++) {
+        out[n++] = g_bin[i].name;
     }
     return n;
 }
 
-/* Executes a real pipeline: e.g. echo "hello world" | upper > /tmp/out.txt */
+/* Delegate execution to full LAOS Bash engine (zero-heap, POSIX-compatible) */
 int laos_v2_shell_exec(const char *cmdline) {
-    char buf[256];
-    strncpy(buf, cmdline, sizeof(buf) - 1U);
-    buf[sizeof(buf) - 1U] = '\0';
-
-    char *toks[32];
-    int ntok = tokenize(buf, toks, 32);
-    if (ntok == 0) return 0;
-
-    /* Split stages on '|' */
-    char *stages[4][16];
-    int stage_argc[4] = {0};
-    int nstages = 1;
-    for (int i = 0; i < ntok; i++) {
-        if (strcmp(toks[i], "|") == 0 && nstages < 4) { nstages++; continue; }
-        int si = nstages - 1;
-        if (stage_argc[si] < 15) stages[si][stage_argc[si]++] = toks[i];
-    }
-
-    int prev_rfd = -1;
-    int last_rc = 0;
-    for (int s = 0; s < nstages; s++) {
-        char *argv[16];
-        int argc = 0;
-        const char *redir_out = NULL;
-        int redir_append = 0;
-
-        for (int i = 0; i < stage_argc[s]; i++) {
-            if ((strcmp(stages[s][i], ">") == 0 || strcmp(stages[s][i], ">>") == 0) && i + 1 < stage_argc[s]) {
-                redir_append = (stages[s][i][1] == '>');
-                redir_out = stages[s][++i];
-            } else {
-                argv[argc++] = stages[s][i];
-            }
-        }
-        argv[argc] = NULL;
-        if (argc == 0) continue;
-
-        laos_main_fn fn = resolve_bin(argv[0]);
-        if (!fn) return -LAOS_ENOENT;
-
-        int saved_in = g_k.fd_tab[LAOS_STDIN_FD];
-        int saved_out = g_k.fd_tab[LAOS_STDOUT_FD];
-        if (saved_in >= 0) g_k.ofiles[saved_in].refcnt++;
-        if (saved_out >= 0) g_k.ofiles[saved_out].refcnt++;
-        int pipe_fds[2] = {-1, -1};
-        int rfd_out = -1;
-
-        if (prev_rfd >= 0) {
-            laos_syscall(SYS_DUP2, prev_rfd, LAOS_STDIN_FD, 0);
-        }
-        if (s + 1 < nstages) {
-            if (laos_syscall(SYS_PIPE, (intptr_t)pipe_fds, 0, 0) < 0) return -LAOS_ENOMEM;
-            laos_syscall(SYS_DUP2, pipe_fds[1], LAOS_STDOUT_FD, 0);
-        } else if (redir_out) {
-            uint16_t fl = LAOS_O_WRONLY | LAOS_O_CREAT | (redir_append ? LAOS_O_APPEND : LAOS_O_TRUNC);
-            rfd_out = (int)laos_syscall(SYS_OPEN, (intptr_t)redir_out, fl, 0644);
-            if (rfd_out < 0) {
-                g_k.fd_tab[LAOS_STDIN_FD] = saved_in;
-                g_k.fd_tab[LAOS_STDOUT_FD] = saved_out;
-                return rfd_out;
-            }
-            laos_syscall(SYS_DUP2, rfd_out, LAOS_STDOUT_FD, 0);
-        }
-
-        last_rc = fn(argc, argv);
-
-        /* Restore FDs & close temporary ends */
-        if (pipe_fds[1] >= 0) laos_syscall(SYS_CLOSE, pipe_fds[1], 0, 0);
-        if (rfd_out >= 0) laos_syscall(SYS_CLOSE, rfd_out, 0, 0);
-        if (prev_rfd >= 0) laos_syscall(SYS_CLOSE, prev_rfd, 0, 0);
-        if (g_k.fd_tab[LAOS_STDIN_FD] != saved_in) {
-            laos_syscall(SYS_CLOSE, LAOS_STDIN_FD, 0, 0);
-            g_k.fd_tab[LAOS_STDIN_FD] = saved_in;
-        } else if (saved_in >= 0) {
-            g_k.ofiles[saved_in].refcnt--;
-        }
-        if (g_k.fd_tab[LAOS_STDOUT_FD] != saved_out) {
-            laos_syscall(SYS_CLOSE, LAOS_STDOUT_FD, 0, 0);
-            g_k.fd_tab[LAOS_STDOUT_FD] = saved_out;
-        } else if (saved_out >= 0) {
-            g_k.ofiles[saved_out].refcnt--;
-        }
-        prev_rfd = pipe_fds[0];
-    }
-    if (prev_rfd >= 0) laos_syscall(SYS_CLOSE, prev_rfd, 0, 0);
-    return last_rc;
+    return bash_exec(cmdline);
 }
