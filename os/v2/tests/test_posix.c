@@ -101,12 +101,62 @@ static void test_real_pipelines_and_redirection(void) {
     printf("[PASS] Real POSIX pipelines & redirection: | , > , >> , quotes, fd/dup2 OK\n");
 }
 
+static void test_gnu_coreutils_and_lcc_compiler(void) {
+    vfs_v2_init();
+
+    /* 1. cp / mv / cmp / rm / stat / ls -l / grep / head / hexdump */
+    assert(laos_v2_shell_exec("echo \"alpha\" > /tmp/a.txt") == 0);
+    assert(laos_v2_shell_exec("echo \"beta\" >> /tmp/a.txt") == 0);
+    assert(laos_v2_shell_exec("echo \"gamma\" >> /tmp/a.txt") == 0);
+    assert(laos_v2_shell_exec("cp /tmp/a.txt /tmp/b.txt") == 0);
+    assert(laos_v2_shell_exec("cmp /tmp/a.txt /tmp/b.txt") == 0);
+    assert(laos_v2_shell_exec("mv /tmp/b.txt /tmp/c.txt") == 0);
+    assert(laos_v2_shell_exec("stat /tmp/c.txt") == 0);
+    assert(laos_v2_shell_exec("rm /tmp/c.txt") == 0);
+    assert(laos_v2_shell_exec("chmod 0600 /tmp/a.txt") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("cat /tmp/a.txt | grep beta") == 0);
+    assert(strcmp(g_k.stdout_capture, "beta\n") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("head -n 1 /tmp/a.txt") == 0);
+    assert(strcmp(g_k.stdout_capture, "alpha\n") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("ls -l /tmp") == 0);
+    assert(strstr(g_k.stdout_capture, "/tmp/a.txt") != NULL);
+
+    /* 2. Compile Mini-C source INSIDE VFS with lcc -> run .lbin with lrun -> pipe! */
+    assert(laos_v2_shell_exec("echo \"let a = 6; let b = 7; print((a * b + 100) % 1000);\" > /tmp/p.lc") == 0);
+    assert(laos_v2_shell_exec("lcc /tmp/p.lc -o /tmp/p.lbin") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("lrun /tmp/p.lbin") == 0);
+    assert(strcmp(g_k.stdout_capture, "142\n") == 0);
+
+    /* 3. Verify hexdump of compiled bytecode works cleanly */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("hexdump /tmp/p.lbin") == 0);
+    assert(strstr(g_k.stdout_capture, "0000: 01 06 00 00 00") != NULL);
+
+    /* 4. Check SYS_LSEEK works through syscall ABI */
+    int fd = (int)laos_syscall(SYS_OPEN, (intptr_t)"/tmp/a.txt", LAOS_O_RDONLY, 0);
+    assert(laos_syscall(SYS_LSEEK, fd, 6, LAOS_SEEK_SET) == 6);
+    char b[8] = {0};
+    assert(laos_syscall(SYS_READ, fd, (intptr_t)b, 4) == 4 && memcmp(b, "beta", 4) == 0);
+    laos_syscall(SYS_CLOSE, fd, 0, 0);
+
+    printf("[PASS] GNU coreutils (23 bins) + lcc Mini-C compiler -> lrun VM + lseek/getdents OK\n");
+}
+
 int main(void) {
     printf("=== LAOS v2.0 POSIX Architecture Verification (Zero else-if dispatch!) ===\n");
     test_syscalls_and_errno();
     test_devfs_procfs_vtable();
     test_dac_and_setuid();
     test_real_pipelines_and_redirection();
+    test_gnu_coreutils_and_lcc_compiler();
     printf("ALL LAOS v2.0 POSIX TESTS PASSED.\n");
     return 0;
 }

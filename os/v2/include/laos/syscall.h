@@ -52,10 +52,24 @@ typedef enum {
     SYS_GETPID  = 10,
     SYS_GETUID  = 11,
     SYS_SETUID  = 12,
-    SYS_IOCTL   = 13,
-    SYS_UNAME   = 14,
-    SYS_COUNT   = 15
+    SYS_IOCTL    = 13,
+    SYS_UNAME    = 14,
+    SYS_GETDENTS = 15,
+    SYS_LSEEK    = 16,
+    SYS_COUNT    = 17
 } laos_syscall_nr_t;
+
+#define LAOS_SEEK_SET  0
+#define LAOS_SEEK_CUR  1
+#define LAOS_SEEK_END  2
+
+typedef struct {
+    uint16_t type;
+    uint16_t mode;
+    uint16_t uid;
+    uint32_t size;
+    char     name[48];
+} laos_dirent_t;
 
 typedef struct {
     uint16_t mode;

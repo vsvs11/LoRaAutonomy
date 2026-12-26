@@ -17,6 +17,7 @@
 #include "laos/syscall.h"
 #include "laos/vfs.h"
 #include "laos/errno.h"
+#include <stdio.h>
 #include <string.h>
 
 extern const vfs_file_ops_t g_tmpfs_ops;
@@ -223,23 +224,60 @@ static intptr_t sys_uname(intptr_t buf_p, intptr_t cap_p, intptr_t a2) {
     return (intptr_t)n;
 }
 
+static intptr_t sys_getdents(intptr_t out_p, intptr_t max_p, intptr_t prefix_p) {
+    laos_dirent_t *out = (laos_dirent_t *)out_p;
+    size_t max_n = (size_t)max_p;
+    const char *prefix = (const char *)prefix_p;
+    if (!out || max_n == 0) return -LAOS_EINVAL;
+    size_t plen = (prefix && prefix[0] && strcmp(prefix, "/") != 0) ? strlen(prefix) : 0;
+    size_t cnt = 0;
+    for (size_t i = 0; i < VFS_MAX_INODES && cnt < max_n; i++) {
+        const vfs_inode_t *in = &g_k.inodes[i];
+        if (in->type == VFS_FREE) continue;
+        if (plen > 0 && strncmp(in->path, prefix, plen) != 0) continue;
+        out[cnt].type = (uint16_t)in->type;
+        out[cnt].mode = in->mode;
+        out[cnt].uid  = in->uid;
+        out[cnt].size = in->size;
+        snprintf(out[cnt].name, sizeof(out[cnt].name), "%s", in->path);
+        cnt++;
+    }
+    return (intptr_t)cnt;
+}
+
+static intptr_t sys_lseek(intptr_t fd_p, intptr_t off_p, intptr_t whence_p) {
+    vfs_file_t *f = vfs_v2_get_file((int)fd_p);
+    if (!f) return -LAOS_EBADF;
+    int64_t base = 0;
+    if (whence_p == LAOS_SEEK_SET) base = 0;
+    else if (whence_p == LAOS_SEEK_CUR) base = (int64_t)f->offset;
+    else if (whence_p == LAOS_SEEK_END) base = (int64_t)f->inode->size;
+    else return -LAOS_EINVAL;
+    int64_t next = base + (int64_t)off_p;
+    if (next < 0) return -LAOS_EINVAL;
+    f->offset = (uint32_t)next;
+    return (intptr_t)f->offset;
+}
+
 /* Single authoritative syscall vector table (ZERO else-if dispatch!) */
 static const laos_sys_fn_t g_syscalls[SYS_COUNT] = {
-    [SYS_READ]   = sys_read,
-    [SYS_WRITE]  = sys_write,
-    [SYS_OPEN]   = sys_open,
-    [SYS_CLOSE]  = sys_close,
-    [SYS_STAT]   = sys_stat,
-    [SYS_PIPE]   = sys_pipe,
-    [SYS_DUP2]   = sys_dup2,
-    [SYS_UNLINK] = sys_unlink,
-    [SYS_MKDIR]  = sys_mkdir,
-    [SYS_CHMOD]  = sys_chmod,
-    [SYS_GETPID] = sys_getpid,
-    [SYS_GETUID] = sys_getuid,
-    [SYS_SETUID] = sys_setuid,
-    [SYS_IOCTL]  = sys_ioctl,
-    [SYS_UNAME]  = sys_uname,
+    [SYS_READ]     = sys_read,
+    [SYS_WRITE]    = sys_write,
+    [SYS_OPEN]     = sys_open,
+    [SYS_CLOSE]    = sys_close,
+    [SYS_STAT]     = sys_stat,
+    [SYS_PIPE]     = sys_pipe,
+    [SYS_DUP2]     = sys_dup2,
+    [SYS_UNLINK]   = sys_unlink,
+    [SYS_MKDIR]    = sys_mkdir,
+    [SYS_CHMOD]    = sys_chmod,
+    [SYS_GETPID]   = sys_getpid,
+    [SYS_GETUID]   = sys_getuid,
+    [SYS_SETUID]   = sys_setuid,
+    [SYS_IOCTL]    = sys_ioctl,
+    [SYS_UNAME]    = sys_uname,
+    [SYS_GETDENTS] = sys_getdents,
+    [SYS_LSEEK]    = sys_lseek,
 };
 
 intptr_t laos_syscall(int nr, intptr_t a0, intptr_t a1, intptr_t a2) {

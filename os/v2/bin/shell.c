@@ -112,15 +112,51 @@ static int prog_id(int argc, char **argv) {
     return 0;
 }
 
+/* External coreutils & compiler toolchain (all pure syscall programs) */
+extern int prog_ls(int argc, char **argv);
+extern int prog_touch(int argc, char **argv);
+extern int prog_mkdir(int argc, char **argv);
+extern int prog_rm(int argc, char **argv);
+extern int prog_cp(int argc, char **argv);
+extern int prog_mv(int argc, char **argv);
+extern int prog_chmod(int argc, char **argv);
+extern int prog_stat(int argc, char **argv);
+extern int prog_grep(int argc, char **argv);
+extern int prog_head(int argc, char **argv);
+extern int prog_cmp(int argc, char **argv);
+extern int prog_hexdump(int argc, char **argv);
+extern int prog_true(int argc, char **argv);
+extern int prog_false(int argc, char **argv);
+extern int prog_whoami(int argc, char **argv);
+extern int prog_lcc(int argc, char **argv);
+extern int prog_lrun(int argc, char **argv);
+
 /* Executable table (/bin) — ZERO else-if chains! */
 static const laos_prog_t g_bin[] = {
-    { "echo",  prog_echo  },
-    { "uname", prog_uname },
-    { "cat",   prog_cat   },
-    { "upper", prog_upper },
-    { "wc",    prog_wc    },
-    { "id",    prog_id    },
-    { NULL,    NULL       }
+    { "echo",    prog_echo    },
+    { "uname",   prog_uname   },
+    { "cat",     prog_cat     },
+    { "upper",   prog_upper   },
+    { "wc",      prog_wc      },
+    { "id",      prog_id      },
+    { "whoami",  prog_whoami  },
+    { "true",    prog_true    },
+    { "false",   prog_false   },
+    { "ls",      prog_ls      },
+    { "touch",   prog_touch   },
+    { "mkdir",   prog_mkdir   },
+    { "rm",      prog_rm      },
+    { "cp",      prog_cp      },
+    { "mv",      prog_mv      },
+    { "chmod",   prog_chmod   },
+    { "stat",    prog_stat    },
+    { "grep",    prog_grep    },
+    { "head",    prog_head    },
+    { "cmp",     prog_cmp     },
+    { "hexdump", prog_hexdump },
+    { "lcc",     prog_lcc     },
+    { "lrun",    prog_lrun    },
+    { NULL,      NULL         }
 };
 
 static laos_main_fn resolve_bin(const char *name) {
