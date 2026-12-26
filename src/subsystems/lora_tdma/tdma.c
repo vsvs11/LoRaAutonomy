@@ -46,8 +46,17 @@ static volatile bool      s_rf_suspend_req= false;
 static volatile bool      s_rf_suspended  = false;
 static volatile int       s_req_tx_power  = -1;
 static volatile int       s_req_sf        = -1;
+static volatile int       s_req_freq_khz  = -1;
+static volatile bool      s_hopping_en    = false;
+static volatile uint8_t   s_hop_ch        = 0;
+static volatile uint32_t  s_hop_count     = 0;
 static bool               s_tx_in_flight  = false;
 static uint32_t           s_tx_debug_left = 5;
+
+/* Clean D-FTDMA hopping channel set (avoids congested 433.000 MHz -60 dBm floor) */
+static const uint32_t k_dftdma_freqs_hz[4] = {
+    433125000UL, 433875000UL, 434000000UL, 434125000UL
+};
 
 static void IRAM_ATTR gpio_isr_handler(void *arg) {
     (void)arg;
@@ -103,6 +112,38 @@ int tdma_set_sf(int sf) {
     return 0;
 }
 
+void tdma_set_hopping(bool enable) {
+    s_hopping_en = enable;
+    if (!enable && s_tdma_task_hdl != NULL) {
+        s_req_freq_khz = 433125;
+        xTaskNotify(s_tdma_task_hdl, EVT_RF_CTRL, eSetBits);
+    }
+}
+
+bool tdma_is_hopping(void) {
+    return s_hopping_en;
+}
+
+void tdma_set_freq_khz(uint32_t freq_khz) {
+    if (freq_khz < 410000U || freq_khz > 525000U) return;
+    s_req_freq_khz = (int)freq_khz;
+    if (s_tdma_task_hdl != NULL) {
+        xTaskNotify(s_tdma_task_hdl, EVT_RF_CTRL, eSetBits);
+    }
+}
+
+uint8_t tdma_get_hop_channel(void) {
+    return s_hop_ch;
+}
+
+uint32_t tdma_get_hop_count(void) {
+    return s_hop_count;
+}
+
+uint32_t tdma_get_current_slot(void) {
+    return s_current_slot;
+}
+
 static void apply_rf_ctrl_in_task(void) {
     if (s_req_tx_power >= 2) {
         int pwr = s_req_tx_power;
@@ -116,6 +157,13 @@ static void apply_rf_ctrl_in_task(void) {
         lora_set_sf(sf);
         if (!s_rf_suspended) lora_start_rx_continuous();
         diag_event_push("tdma", "SF -> SF%d", sf);
+    }
+    if (s_req_freq_khz > 0) {
+        uint32_t fhz = (uint32_t)s_req_freq_khz * 1000UL;
+        s_req_freq_khz = -1;
+        lora_set_freq_hz(fhz);
+        if (!s_rf_suspended) lora_start_rx_continuous();
+        diag_event_push("tdma", "FREQ -> %lu Hz", (unsigned long)fhz);
     }
 
     if (s_rf_suspend_req && !s_rf_suspended) {
@@ -261,6 +309,16 @@ void tdma(void *pvParameters) {
                     ESP_LOGW(TAG, "TX still in flight (DIO0=%d, op=0x%02X, irq=0x%02X)",
                              gpio_get_level(SX_DIO0_NUM), op, irq);
                     s_tx_in_flight = false;
+                    lora_start_rx_continuous();
+                }
+            }
+
+            if (s_hopping_en && !s_tx_in_flight) {
+                uint8_t next_ch = (uint8_t)((s_current_slot / TDMA_MAX_SLOTS) & 3U);
+                if (next_ch != s_hop_ch) {
+                    s_hop_ch = next_ch;
+                    s_hop_count++;
+                    lora_set_freq_hz(k_dftdma_freqs_hz[next_ch]);
                     lora_start_rx_continuous();
                 }
             }

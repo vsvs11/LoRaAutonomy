@@ -24,6 +24,7 @@
 #include "subsystems/lora_tdma/tdma.h"
 #include "subsystems/lora_ota/lora_ota.h"
 #include "subsystems/lora_xfer/lora_xfer.h"
+#include "subsystems/shell/os_shell.h"
 #include "subsystems/net/wifi_cli.h"
 #include "subsystems/dingrid_adapter/dg_adapter.h"
 #include "drivers/i2c_bus.h"
@@ -66,6 +67,9 @@ static void cli_print_help(void) {
     printf("  events                     - Dump diagnostic system event ring buffer\r\n");
     printf("  i2c scan                   - Scan shared I2C0 bus for active devices\r\n");
     printf("  xfer <cmd>                 - Built-in transfer utility (status|cfg|ping|text|listen|bench)\r\n");
+    printf("  lora hop <on|off|status>   - Dynamic D-FTDMA channel hopping (4 clean channels)\r\n");
+    printf("  lora freq <khz>            - Set base radio frequency live (e.g. 433875)\r\n");
+    os_shell_print_help();
     printf("  reboot                     - Restart ESP32 cleanly\r\n");
 }
 
@@ -441,7 +445,32 @@ void cli_execute_line(char *line) {
     } else if (strcmp(line, "rtc") == 0) {
         cmd_rtc(args);
     } else if (strcmp(line, "lora") == 0) {
-        cmd_lora(args);
+        if (args && strncmp(args, "hop", 3) == 0) {
+            if (strstr(args, "on")) {
+                tdma_set_hopping(true);
+                printf("D-FTDMA hopping ENABLED (433.125/433.875/434.000/434.125 MHz).\r\n");
+            } else if (strstr(args, "off")) {
+                tdma_set_hopping(false);
+                printf("D-FTDMA hopping DISABLED (fixed 433.125 MHz).\r\n");
+            } else {
+                printf("D-FTDMA hop=%s ch=%u hops=%lu freq=%lu Hz\r\n",
+                       tdma_is_hopping() ? "ON" : "OFF",
+                       tdma_get_hop_channel(),
+                       (unsigned long)tdma_get_hop_count(),
+                       (unsigned long)lora_get_freq_hz());
+            }
+        } else if (args && strncmp(args, "freq ", 5) == 0) {
+            unsigned long fk = strtoul(args + 5, NULL, 10);
+            if (fk >= 410000UL && fk <= 525000UL) {
+                tdma_set_hopping(false);
+                tdma_set_freq_khz((uint32_t)fk);
+                printf("Base frequency -> %lu kHz (hopping disabled).\r\n", fk);
+            } else {
+                printf("Usage: lora freq <410000..525000>\r\n");
+            }
+        } else {
+            cmd_lora(args);
+        }
     } else if (strcmp(line, "node") == 0) {
         if (args && strncmp(args, "id ", 3) == 0) {
             int id = atoi(args + 3);
@@ -950,6 +979,8 @@ void cli_execute_line(char *line) {
         printf("Rebooting node...\r\n");
         vTaskDelay(pdMS_TO_TICKS(100));
         esp_restart();
+    } else if (os_shell_dispatch(line, args)) {
+        return;
     } else {
         printf("Unknown command: '%s'. Type 'help' for list.\r\n", line);
     }

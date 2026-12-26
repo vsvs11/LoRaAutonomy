@@ -17,9 +17,16 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
-void tdma(void *pvParameters);
-void tdma_set_rf_suspend(bool suspend);
-bool tdma_is_rf_suspended(void);
-int  tdma_set_tx_power(int dbm);
-int  tdma_set_sf(int sf);
+void     tdma(void *pvParameters);
+void     tdma_set_rf_suspend(bool suspend);
+bool     tdma_is_rf_suspended(void);
+int      tdma_set_tx_power(int dbm);
+int      tdma_set_sf(int sf);
+void     tdma_set_hopping(bool enable);
+bool     tdma_is_hopping(void);
+void     tdma_set_freq_khz(uint32_t freq_khz);
+uint8_t  tdma_get_hop_channel(void);
+uint32_t tdma_get_hop_count(void);
+uint32_t tdma_get_current_slot(void);
