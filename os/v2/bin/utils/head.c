@@ -1,32 +1,29 @@
 /*
  * Copyright 2026 vsvs11
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Licensed under the Apache License, Version 2.0
  */
 
 #include "util_common.h"
 
 int prog_head(int argc, char **argv) {
-    int limit = 10, path_idx = 1;
-    if (argc >= 3 && strcmp(argv[1], "-n") == 0) {
-        limit = atoi(argv[2]);
-        path_idx = 3;
+    int n_lines = 10, n_bytes = -1, path_idx = -1;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) { n_lines = atoi(argv[++i]); }
+        else if (strncmp(argv[i], "-n", 2) == 0 && argv[i][2]) { n_lines = atoi(argv[i] + 2); }
+        else if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) { n_bytes = atoi(argv[++i]); }
+        else if (strncmp(argv[i], "-c", 2) == 0 && argv[i][2]) { n_bytes = atoi(argv[i] + 2); }
+        else { path_idx = i; break; }
     }
     char buf[512];
-    int n = u_read_all(argc, argv, (path_idx < argc ? path_idx : -1), buf, sizeof(buf));
+    int n = u_read_all(argc, argv, path_idx, buf, sizeof(buf));
     if (n < 0) return -n;
+    if (n_bytes >= 0) {
+        int out = (n_bytes < n) ? n_bytes : n;
+        laos_syscall(SYS_WRITE, LAOS_STDOUT_FD, (intptr_t)buf, out);
+        return 0;
+    }
     int lines = 0;
-    for (int i = 0; i < n && lines < limit; i++) {
+    for (int i = 0; i < n && lines < n_lines; i++) {
         laos_syscall(SYS_WRITE, LAOS_STDOUT_FD, (intptr_t)&buf[i], 1);
         if (buf[i] == '\n') lines++;
     }

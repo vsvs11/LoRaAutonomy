@@ -1,40 +1,60 @@
 /*
  * Copyright 2026 vsvs11
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Licensed under the Apache License, Version 2.0
  */
 
 #include "util_common.h"
 
+static void fmt_mode(uint16_t type, uint16_t m, char out[11]) {
+    out[0] = (type == 1) ? 'd' : (type == 3 ? 'c' : '-');
+    out[1] = (m & 0400) ? 'r' : '-'; out[2] = (m & 0200) ? 'w' : '-'; out[3] = (m & 0100) ? 'x' : '-';
+    out[4] = (m & 0040) ? 'r' : '-'; out[5] = (m & 0020) ? 'w' : '-'; out[6] = (m & 0010) ? 'x' : '-';
+    out[7] = (m & 0004) ? 'r' : '-'; out[8] = (m & 0002) ? 'w' : '-'; out[9] = (m & 0001) ? 'x' : '-';
+    out[10] = '\0';
+}
+
 int prog_ls(int argc, char **argv) {
-    int long_fmt = 0;
+    int f_long = 0, f_all = 0, f_human = 0, f_class = 0, f_dir = 0, f_rev = 0;
     const char *prefix = "/";
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-l") == 0) long_fmt = 1;
-        else prefix = argv[i];
-    }
-    laos_dirent_t ents[32];
-    intptr_t n = laos_syscall(SYS_GETDENTS, (intptr_t)ents, 32, (intptr_t)prefix);
-    if (n < 0) return (int)-n;
-    for (intptr_t i = 0; i < n; i++) {
-        char line[128];
-        if (long_fmt) {
-            char tc = (ents[i].type == 1) ? 'd' : (ents[i].type == 3 ? 'c' : '-');
-            snprintf(line, sizeof(line), "%c%03o uid=%-4u %5lu %s\n",
-                     tc, (unsigned)ents[i].mode, (unsigned)ents[i].uid,
-                     (unsigned long)ents[i].size, ents[i].name);
+        if (argv[i][0] == '-' && argv[i][1] != '\0') {
+            for (const char *p = argv[i] + 1; *p; p++) {
+                if (*p == 'l') f_long = 1;
+                else if (*p == 'a') f_all = 1;
+                else if (*p == 'h') f_human = 1;
+                else if (*p == 'F') f_class = 1;
+                else if (*p == 'd') f_dir = 1;
+                else if (*p == 'r') f_rev = 1;
+                else if (*p == '1') { /* default 1/line */ }
+            }
         } else {
-            snprintf(line, sizeof(line), "%s\n", ents[i].name);
+            prefix = argv[i];
+        }
+    }
+    laos_dirent_t ents[48];
+    intptr_t n = laos_syscall(SYS_GETDENTS, (intptr_t)ents, 48, (intptr_t)prefix);
+    if (n < 0) return (int)-n;
+    for (intptr_t k = 0; k < n; k++) {
+        intptr_t i = f_rev ? (n - 1 - k) : k;
+        const char *base = strrchr(ents[i].name, '/');
+        base = base ? (base + 1) : ents[i].name;
+        if (!f_all && base[0] == '.') continue;
+        if (f_dir && ents[i].type != 1) continue;
+        char ind = f_class ? (ents[i].type == 1 ? '/' : (ents[i].type == 3 ? '@' : ((ents[i].mode & 0111) ? '*' : '\0'))) : '\0';
+        char line[140];
+        if (f_long) {
+            char ms[11], sz[16];
+            fmt_mode(ents[i].type, ents[i].mode, ms);
+            if (f_human && ents[i].size >= 1024U)
+                snprintf(sz, sizeof(sz), "%luK", (unsigned long)((ents[i].size + 512U) / 1024U));
+            else
+                snprintf(sz, sizeof(sz), "%lu", (unsigned long)ents[i].size);
+            snprintf(line, sizeof(line), "%s uid=%-4u %5s %s%c\n",
+                     ms, (unsigned)ents[i].uid, sz, ents[i].name, ind ? ind : ' ');
+            if (!ind) { size_t l = strlen(line); if (l >= 2) { line[l - 2] = '\n'; line[l - 1] = '\0'; } }
+        } else {
+            if (ind) snprintf(line, sizeof(line), "%s%c\n", ents[i].name, ind);
+            else     snprintf(line, sizeof(line), "%s\n", ents[i].name);
         }
         u_puts(LAOS_STDOUT_FD, line);
     }

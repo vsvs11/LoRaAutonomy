@@ -33,47 +33,12 @@ static void write_str(int fd, const char *s) {
 }
 
 /* ---- Userland programs: 100% syscall-only (NO direct kernel struct access!) ---- */
-static int prog_echo(int argc, char **argv) {
-    for (int i = 1; i < argc; i++) {
-        if (i > 1) write_str(LAOS_STDOUT_FD, " ");
-        write_str(LAOS_STDOUT_FD, argv[i]);
-    }
-    write_str(LAOS_STDOUT_FD, "\n");
-    return 0;
-}
-
 static int prog_uname(int argc, char **argv) {
     (void)argc; (void)argv;
     char buf[128];
     intptr_t n = laos_syscall(SYS_UNAME, (intptr_t)buf, sizeof(buf), 0);
     if (n > 0) laos_syscall(SYS_WRITE, LAOS_STDOUT_FD, (intptr_t)buf, n);
     return (n >= 0) ? 0 : (int)-n;
-}
-
-static int prog_cat(int argc, char **argv) {
-    char buf[128];
-    if (argc < 2) {
-        intptr_t n;
-        while ((n = laos_syscall(SYS_READ, LAOS_STDIN_FD, (intptr_t)buf, sizeof(buf))) > 0) {
-            laos_syscall(SYS_WRITE, LAOS_STDOUT_FD, (intptr_t)buf, n);
-        }
-        return 0;
-    }
-    for (int i = 1; i < argc; i++) {
-        intptr_t fd = laos_syscall(SYS_OPEN, (intptr_t)argv[i], LAOS_O_RDONLY, 0);
-        if (fd < 0) {
-            char err[96];
-            snprintf(err, sizeof(err), "cat: %s: %s\n", argv[i], laos_strerror((int)fd));
-            write_str(LAOS_STDERR_FD, err);
-            return 1;
-        }
-        intptr_t n;
-        while ((n = laos_syscall(SYS_READ, fd, (intptr_t)buf, sizeof(buf))) > 0) {
-            laos_syscall(SYS_WRITE, LAOS_STDOUT_FD, (intptr_t)buf, n);
-        }
-        laos_syscall(SYS_CLOSE, fd, 0, 0);
-    }
-    return 0;
 }
 
 static int prog_upper(int argc, char **argv) {
@@ -87,21 +52,6 @@ static int prog_upper(int argc, char **argv) {
     return 0;
 }
 
-static int prog_wc(int argc, char **argv) {
-    (void)argc; (void)argv;
-    char buf[128];
-    intptr_t n;
-    size_t bytes = 0, lines = 0;
-    while ((n = laos_syscall(SYS_READ, LAOS_STDIN_FD, (intptr_t)buf, sizeof(buf))) > 0) {
-        bytes += (size_t)n;
-        for (intptr_t i = 0; i < n; i++) if (buf[i] == '\n') lines++;
-    }
-    char out[64];
-    snprintf(out, sizeof(out), "%u %u\n", (unsigned)lines, (unsigned)bytes);
-    write_str(LAOS_STDOUT_FD, out);
-    return 0;
-}
-
 static int prog_id(int argc, char **argv) {
     (void)argc; (void)argv;
     char out[64];
@@ -112,7 +62,10 @@ static int prog_id(int argc, char **argv) {
     return 0;
 }
 
-/* External coreutils & compiler toolchain (all pure syscall programs) */
+/* External standalone coreutils (bin/utils) & compiler toolchain */
+extern int prog_echo(int argc, char **argv);
+extern int prog_cat(int argc, char **argv);
+extern int prog_wc(int argc, char **argv);
 extern int prog_ls(int argc, char **argv);
 extern int prog_touch(int argc, char **argv);
 extern int prog_mkdir(int argc, char **argv);
@@ -123,6 +76,8 @@ extern int prog_chmod(int argc, char **argv);
 extern int prog_stat(int argc, char **argv);
 extern int prog_grep(int argc, char **argv);
 extern int prog_head(int argc, char **argv);
+extern int prog_tail(int argc, char **argv);
+extern int prog_find(int argc, char **argv);
 extern int prog_cmp(int argc, char **argv);
 extern int prog_hexdump(int argc, char **argv);
 extern int prog_true(int argc, char **argv);
@@ -152,6 +107,8 @@ static const laos_prog_t g_bin[] = {
     { "stat",    prog_stat    },
     { "grep",    prog_grep    },
     { "head",    prog_head    },
+    { "tail",    prog_tail    },
+    { "find",    prog_find    },
     { "cmp",     prog_cmp     },
     { "hexdump", prog_hexdump },
     { "lcc",     prog_lcc     },

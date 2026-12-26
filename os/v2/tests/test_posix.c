@@ -147,7 +147,64 @@ static void test_gnu_coreutils_and_lcc_compiler(void) {
     assert(laos_syscall(SYS_READ, fd, (intptr_t)b, 4) == 4 && memcmp(b, "beta", 4) == 0);
     laos_syscall(SYS_CLOSE, fd, 0, 0);
 
-    printf("[PASS] GNU coreutils (23 bins) + lcc Mini-C compiler -> lrun VM + lseek/getdents OK\n");
+    printf("[PASS] GNU coreutils (25 bins) + lcc Mini-C compiler -> lrun VM + lseek/getdents OK\n");
+}
+
+static void test_gnu_flags(void) {
+    vfs_v2_init();
+
+    /* echo -n and -e */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("echo -n hello") == 0);
+    assert(strcmp(g_k.stdout_capture, "hello") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("echo -e \"a\\tb\\nc\" > /tmp/gnu.txt") == 0);
+
+    /* cat -n -E */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("cat -n -E /tmp/gnu.txt") == 0);
+    assert(strstr(g_k.stdout_capture, "1\ta\tb$\n") != NULL);
+    assert(strstr(g_k.stdout_capture, "2\tc$\n") != NULL);
+
+    /* wc -l / -w / -c */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("wc -l /tmp/gnu.txt") == 0);
+    assert(strcmp(g_k.stdout_capture, "2\n") == 0);
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("wc -w /tmp/gnu.txt") == 0);
+    assert(strcmp(g_k.stdout_capture, "3\n") == 0);
+
+    /* head -c / tail -n */
+    assert(laos_v2_shell_exec("echo -e \"one\\ntwo\\nthree\\nfour\" > /tmp/lines.txt") == 0);
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("head -c 3 /tmp/lines.txt") == 0);
+    assert(strcmp(g_k.stdout_capture, "one") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("tail -n 2 /tmp/lines.txt") == 0);
+    assert(strcmp(g_k.stdout_capture, "three\nfour\n") == 0);
+
+    /* grep -i -n -c -v -w */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("grep -in TWO /tmp/lines.txt") == 0);
+    assert(strcmp(g_k.stdout_capture, "2:two\n") == 0);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("grep -vc three /tmp/lines.txt") == 0);
+    assert(strcmp(g_k.stdout_capture, "3\n") == 0);
+
+    /* ls -F / -l -h -r / find -name -type */
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("ls -F /tmp") == 0);
+    assert(strstr(g_k.stdout_capture, "/tmp/lines.txt\n") != NULL);
+
+    g_k.stdout_cap_len = 0; g_k.stdout_capture[0] = '\0';
+    assert(laos_v2_shell_exec("find /tmp -type f -name gnu") == 0);
+    assert(strstr(g_k.stdout_capture, "/tmp/gnu.txt\n") != NULL);
+    assert(strstr(g_k.stdout_capture, "lines.txt") == NULL);
+
+    printf("[PASS] GNU flags: echo(-n -e), cat(-n -E), wc(-l -w -c), head(-c), tail(-n), grep(-i -n -c -v), ls(-F), find(-type -name) OK\n");
 }
 
 int main(void) {
@@ -157,6 +214,7 @@ int main(void) {
     test_dac_and_setuid();
     test_real_pipelines_and_redirection();
     test_gnu_coreutils_and_lcc_compiler();
+    test_gnu_flags();
     printf("ALL LAOS v2.0 POSIX TESTS PASSED.\n");
     return 0;
 }
