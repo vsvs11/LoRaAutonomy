@@ -23,6 +23,7 @@
 #include "subsystems/lora_tdma/mesh.h"
 #include "subsystems/lora_tdma/tdma.h"
 #include "subsystems/lora_ota/lora_ota.h"
+#include "subsystems/lora_xfer/lora_xfer.h"
 #include "subsystems/net/wifi_cli.h"
 #include "subsystems/dingrid_adapter/dg_adapter.h"
 #include "drivers/i2c_bus.h"
@@ -64,6 +65,7 @@ static void cli_print_help(void) {
     printf("  log <0..4>                 - Set log level (0=none 1=err 2=warn 3=info 4=dbg)\r\n");
     printf("  events                     - Dump diagnostic system event ring buffer\r\n");
     printf("  i2c scan                   - Scan shared I2C0 bus for active devices\r\n");
+    printf("  xfer <cmd>                 - Built-in transfer utility (status|cfg|ping|text|listen|bench)\r\n");
     printf("  reboot                     - Restart ESP32 cleanly\r\n");
 }
 
@@ -942,6 +944,8 @@ void cli_execute_line(char *line) {
         lora_set_tx_power(saved_pwr);
         tdma_set_rf_suspend(false);
         esp_log_level_set("*", ESP_LOG_INFO);
+    } else if (strcmp(line, "xfer") == 0) {
+        lora_xfer_handle_cli(args);
     } else if (strcmp(line, "reboot") == 0) {
         printf("Rebooting node...\r\n");
         vTaskDelay(pdMS_TO_TICKS(100));
